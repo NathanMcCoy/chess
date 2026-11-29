@@ -20,17 +20,17 @@
 <body>
   <header class="top">
     <a class="brand" href="/" data-nav>pacificfish <span>chess</span></a>
+    <!-- The four places to go, on every page but the home page (which shows them big) -->
+    <nav class="menu" id="menu" aria-label="Chess" hidden>
+      <a href="/#new" data-nav data-view="new">New game</a>
+      <a href="/#live" data-nav data-view="live">Live games</a>
+      <a href="/#past" data-nav data-view="past">Past games</a>
+      <button type="button" class="mode-open"><span class="wide-only">Mode: </span>Chess</button>
+    </nav>
     <div class="top-right">
       <button type="button" id="name-chip" class="name-chip" hidden></button>
     </div>
   </header>
-  <!-- The four places to go, on every page but the home page (which shows them big) -->
-  <nav class="menu" id="menu" aria-label="Chess" hidden>
-    <a href="/#new" data-nav data-view="new">New game</a>
-    <a href="/#live" data-nav data-view="live">Live games</a>
-    <a href="/#past" data-nav data-view="past">Past games</a>
-    <button type="button" class="mode-open"><span class="wide-only">Mode: </span>Chess</button>
-  </nav>
 
   <!-- Home: the four places -->
   <main id="v-home" class="view home" hidden>
