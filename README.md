@@ -1,16 +1,20 @@
 # Chess
 
-A chess site for chess.pacificfish.ca: play against Stockfish at different levels, review your games
-move by move, and later play friends by challenge link or in open games.
+A chess site for chess.pacificfish.ca: play a friend by link, anyone from Live games, or Stockfish at
+ten levels; watch games being played; and review any finished game move by move, trying your own lines
+against Stockfish's.
 
 ## Plan
 
 1. Play against Stockfish at different strengths: board with drawn arrows, move list, PGN download.
 2. Game review: every move rated by how much it changed your chances.
-3. Accounts (the password is a secret opening you play on the board), challenge links and open games.
+3. Challenge links and open games (live Nov 6). Since Nov 28 there are no accounts: you choose a
+   display name (kept in your browser), every game is kept on the server for 90 days, Stockfish games
+   too, and anyone can watch games being played or look through past ones.
 4. A bot that starts out terrible and learns from the games it plays.
 
-Stages 1 and 2 run entirely in the browser, Stockfish included, so the server only serves files.
+Stockfish runs in the player's browser, which sends its moves to the server like a player's.
+Gliński's hexagonal chess is at /hex.
 
 ## License
 

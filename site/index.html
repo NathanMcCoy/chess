@@ -4,53 +4,127 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Chess · pacificfish</title>
-  <meta name="description" content="Play chess against Stockfish at ten strengths, in your browser.">
+  <meta name="description" content="Play chess against a friend, anyone online, or Stockfish at ten strengths. Watch games being played and review past ones.">
   <meta name="theme-color" content="#0d2a3a">
   <!-- The icon (made by tools/build-icons.mjs from favicon.svg) -->
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="vendor/chessground.base.css">
-  <link rel="stylesheet" href="vendor/chessground.cburnett.css">
-  <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="/vendor/chessground.base.css">
+  <link rel="stylesheet" href="/vendor/chessground.cburnett.css">
+  <link rel="stylesheet" href="/css/app.css">
   <!-- The bug button (only in browsers that opened the site with ?bugs=on): a picture and a note,
        sent through bugs.pacificfish.ca to the admin site's Bug reports. Same file as the admin site's bugreport.js. -->
-  <script src="/js/bugreport.js" data-app="chess" data-endpoint="https://bugs.pacificfish.ca/api/bugs" data-storage="chess.game.v1"></script>
+  <script src="/js/bugreport.js" data-app="chess" data-endpoint="https://bugs.pacificfish.ca/api/bugs" data-storage="chess.name.v1"></script>
 </head>
 <body>
   <header class="top">
-    <a class="brand" href="https://pacificfish.ca/">pacificfish <span>chess</span></a>
-    <div class="account-bar">
-      <button type="button" id="acc-open" hidden>Sign in</button>
-      <span id="acc-who" class="acc-who" hidden></span>
-      <button type="button" id="acc-out" hidden>Sign out</button>
+    <a class="brand" href="/" data-nav>pacificfish <span>chess</span></a>
+    <!-- The four places to go, on every page but the home page (which shows them big) -->
+    <nav class="menu" id="menu" aria-label="Chess" hidden>
+      <a href="/#new" data-nav data-view="new">New game</a>
+      <a href="/#live" data-nav data-view="live">Live games</a>
+      <a href="/#past" data-nav data-view="past">Past games</a>
+      <button type="button" class="mode-open"><span class="wide-only">Mode: </span>Chess</button>
+    </nav>
+    <div class="top-right">
+      <button type="button" id="name-chip" class="name-chip" hidden></button>
     </div>
   </header>
 
-  <dialog id="account" class="box account" aria-labelledby="acc-title">
-    <h2 id="acc-title" class="visually-hidden">Your account</h2>
-    <div class="acc-tabs" role="tablist">
-      <button type="button" role="tab" data-tab="signin" aria-selected="true">Sign in</button>
-      <button type="button" role="tab" data-tab="signup" aria-selected="false">Create account</button>
+  <!-- Home: the four places -->
+  <main id="v-home" class="view home" hidden>
+    <h1 class="home-title">Chess</h1>
+    <div class="tiles">
+      <a class="tile primary" href="/#new" data-nav><b>New game</b><span>Play a person, or Stockfish</span></a>
+      <a class="tile" href="/#live" data-nav><b>Live games</b><span>Join a game someone’s waiting to play, or watch one being played</span></a>
+      <a class="tile" href="/#past" data-nav><b>Past games</b><span>Replay and review finished games</span></a>
+      <button type="button" class="tile mode-open"><b>Change game mode</b><span id="mode-now">Now: Chess</span></button>
     </div>
-    <label class="acc-field">Name <input id="acc-name" maxlength="20" autocomplete="username" spellcheck="false" autocapitalize="off"></label>
-    <p id="acc-step" class="acc-step"></p>
-    <div id="acc-board" class="acc-board"></div>
-    <p id="acc-moves" class="acc-moves">&nbsp;</p>
-    <div class="acc-pad">
-      <button type="button" id="acc-undo">Undo move</button>
-      <button type="button" id="acc-clear">Start over</button>
-      <button type="button" id="acc-again" hidden>Choose a different opening</button>
-    </div>
-    <div id="acc-meter" class="meter" hidden data-level="none"><div class="bar"><span></span></div><p></p></div>
-    <p id="acc-error" class="acc-error" role="alert"></p>
-    <div class="row">
-      <button type="button" id="acc-cancel">Cancel</button>
-      <button type="button" id="acc-go" class="primary">Sign in</button>
-    </div>
-  </dialog>
+  </main>
 
-  <main class="layout">
+  <!-- New game -->
+  <main id="v-new" class="view page" hidden>
+    <h1>New game</h1>
+    <form id="new-form" class="new-form" novalidate>
+      <fieldset class="seg" id="ng-against">
+        <legend>Play against</legend>
+        <label><input type="radio" name="against" value="person" checked><span>A person</span></label>
+        <label><input type="radio" name="against" value="bot"><span>Stockfish</span></label>
+      </fieldset>
+      <fieldset class="seg">
+        <legend>Play as</legend>
+        <label><input type="radio" name="side" value="w" checked><span>White</span></label>
+        <label><input type="radio" name="side" value="b"><span>Black</span></label>
+        <label><input type="radio" name="side" value="random"><span>Random</span></label>
+      </fieldset>
+      <div id="ng-person">
+        <fieldset class="seg wrap" id="ng-presets">
+          <legend>Time control</legend>
+          <label><input type="radio" name="tc" value="1+0"><span>1+0</span></label>
+          <label><input type="radio" name="tc" value="3+2"><span>3+2</span></label>
+          <label><input type="radio" name="tc" value="5+3"><span>5+3</span></label>
+          <label><input type="radio" name="tc" value="10+5" checked><span>10+5</span></label>
+          <label><input type="radio" name="tc" value="15+10"><span>15+10</span></label>
+          <label><input type="radio" name="tc" value="30+0"><span>30+0</span></label>
+          <label><input type="radio" name="tc" value="none"><span>No clock</span></label>
+          <label><input type="radio" name="tc" value="custom"><span>Custom</span></label>
+        </fieldset>
+        <div id="ng-custom" class="fr-times" hidden>
+          <div class="fr-row"><span id="ng-w-label">Both sides</span>
+            <label><input id="ng-w-min" type="number" min="0.5" max="180" step="0.5" value="10"> min</label>
+            <label>+ <input id="ng-w-inc" type="number" min="0" max="180" step="1" value="5"> s a move</label></div>
+          <div class="fr-row" id="ng-black-row" hidden><span>Black</span>
+            <label><input id="ng-b-min" type="number" min="0.5" max="180" step="0.5" value="10"> min</label>
+            <label>+ <input id="ng-b-inc" type="number" min="0" max="180" step="1" value="5"> s a move</label></div>
+          <label class="fr-same"><input type="checkbox" id="ng-same" checked> The same time for both</label>
+        </div>
+        <p class="fr-help">Your game goes in Live games for anyone to join, and you get a link to send a friend.</p>
+      </div>
+      <div id="ng-bot" hidden>
+        <label class="level">Stockfish level <output id="level-name"></output>
+          <input type="range" id="level" name="level" min="1" max="10" step="1" value="3">
+        </label>
+        <label class="switch"><input type="checkbox" id="ng-eval"><span>Show the evaluation bar while playing</span></label>
+      </div>
+      <p id="ng-error" class="acc-error" role="alert"></p>
+      <button type="submit" id="ng-start" class="primary big">Start</button>
+    </form>
+  </main>
+
+  <!-- Live games: open games waiting for an opponent (to join), and games being played (to watch) -->
+  <main id="v-live" class="view page wide" hidden>
+    <h1>Live games</h1>
+    <section aria-labelledby="live-open-title">
+      <h2 id="live-open-title" class="list-title">Waiting for an opponent</h2>
+      <p class="lead">Press Play to join one.</p>
+      <div id="live-open" class="grid"></div>
+      <p id="live-none" class="lobby-none">Nobody’s waiting for an opponent right now. <a href="/#new" data-nav>Start a game</a> and it’ll show here for others to join.</p>
+      <p id="live-mine" class="lobby-none" hidden></p>
+    </section>
+    <section id="games-live" aria-labelledby="games-live-title">
+      <h2 id="games-live-title" class="list-title">Being played</h2>
+      <p class="lead">Open one to watch. New games and moves show up here by themselves.</p>
+      <div id="games-live-grid" class="grid"></div>
+      <p id="games-live-none" class="lobby-none" hidden>Nobody’s playing right now.</p>
+    </section>
+    <p id="live-error" class="acc-error" role="alert"></p>
+  </main>
+
+  <!-- Past games: finished games, to replay and review -->
+  <main id="v-past" class="view page wide" hidden>
+    <h1>Past games</h1>
+    <section id="games-past" aria-label="Finished games">
+      <p class="lead">Finished games from the last three months. Open one to replay and review it.</p>
+      <div id="games-past-grid" class="grid"></div>
+      <p id="games-past-none" class="lobby-none" hidden>No finished games yet.</p>
+      <button type="button" id="games-more" hidden>Show more</button>
+    </section>
+    <p id="games-error" class="acc-error" role="alert"></p>
+  </main>
+
+  <!-- A game: being played, watched, or finished (and reviewed) -->
+  <main id="v-game" class="view layout" hidden>
     <section class="play">
       <div class="player" id="top-player"><span class="name"></span><span class="taken"></span><span class="clock" hidden></span></div>
       <div class="board-box">
@@ -63,8 +137,8 @@
             <p class="go-reason" id="go-reason"></p>
             <div class="go-buttons">
               <button type="button" id="go-review" class="primary">Review this game</button>
-              <button type="button" id="go-rematch">Rematch</button>
-              <button type="button" id="go-new">New game…</button>
+              <button type="button" id="go-again">Play again</button>
+              <button type="button" id="go-new">New game</button>
               <button type="button" id="go-decline" hidden>Decline</button>
               <button type="button" id="go-close">View the board</button>
             </div>
@@ -83,9 +157,9 @@
     </section>
 
     <aside class="panel">
-      <p id="status" class="status" role="status" aria-live="polite">Loading the engine…</p>
+      <p id="status" class="status" role="status" aria-live="polite">Loading…</p>
 
-      <!-- A game against a person: the link to send, and what you can do during it -->
+      <!-- While waiting for an opponent: the link to send; during a game between people: draws, calling off -->
       <section id="online-box" class="online-box" hidden aria-label="Game against a person">
         <div id="ob-link-row" class="ob-link" hidden>
           <input id="ob-link" readonly aria-label="The link to send your friend">
@@ -100,8 +174,13 @@
           <button type="button" id="ob-rematch-accept" class="primary" hidden>Accept rematch</button>
           <button type="button" id="ob-rematch-decline" hidden>Decline</button>
           <button type="button" id="ob-rematch-see" hidden>Go to the rematch</button>
-          <button type="button" id="ob-leave">Back to Stockfish</button>
         </div>
+      </section>
+
+      <!-- Watching someone else's game: what Stockfish thinks of it, if you like -->
+      <section id="watch-box" class="watch-box" hidden aria-label="Watching">
+        <label class="switch"><input type="checkbox" id="watch-eval"><span>Evaluation bar</span></label>
+        <label class="switch"><input type="checkbox" id="watch-lines"><span>Best lines</span></label>
       </section>
 
       <div class="nav" role="group" aria-label="Look through the game">
@@ -119,62 +198,48 @@
         </div>
         <p id="rv-progress" class="rv-progress" hidden><span></span><progress max="1" value="0"></progress></p>
         <p id="rv-verdict" class="rv-verdict"></p>
-        <div id="rv-lines" class="rv-lines" aria-label="Stockfish's best lines here" aria-live="polite"></div>
+        <div id="rv-explore" class="rv-explore" hidden>
+          <p class="rv-explore-head"><span>Your line</span><button type="button" id="rv-back">Back to the game</button></p>
+          <p id="rv-explore-moves" class="rv-explore-moves"></p>
+        </div>
         <svg id="rv-graph" class="rv-graph" viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label="White's winning chances through the game"></svg>
+        <p class="hint rv-tip">Move the pieces to try your own line, or tap a move in a line below to play it out.</p>
       </section>
+      <div id="rv-lines" class="rv-lines" hidden aria-label="Stockfish's best lines here" aria-live="polite"></div>
 
       <ol id="moves" class="moves" aria-label="Moves"></ol>
 
       <table id="rv-summary" class="rv-summary" hidden></table>
 
       <div class="actions">
-        <button type="button" id="review-game">Review game</button>
-        <button type="button" id="new-game" class="primary">New game</button>
-        <button type="button" id="play-friend">Play a friend</button>
-        <button type="button" id="live-games">Live games</button>
+        <button type="button" id="review-game" class="primary">Review game</button>
         <button type="button" id="undo">Take back</button>
-        <button type="button" id="flip">Flip board</button>
         <button type="button" id="resign">Resign</button>
+        <button type="button" id="flip">Flip board</button>
         <button type="button" id="download">Download PGN</button>
       </div>
-
       <p class="hint">Right-click and drag to draw an arrow, right-click a square to circle it. Hold Shift, Ctrl or Alt for other colours. Click the board to clear them.</p>
-      <p class="hint other-variant"><a href="/hex">Hexagonal chess</a>: Gliński’s game on 91 hexagons, two players on one device.</p>
     </aside>
   </main>
 
-  <dialog id="new-dialog" class="box">
-    <form method="dialog">
-      <h2>New game</h2>
-      <fieldset class="sides variants">
-        <legend>Game</legend>
-        <label><input type="radio" name="variant" value="chess" checked> Chess, against Stockfish</label>
-        <label><input type="radio" name="variant" value="hex"> Hexagonal chess, two players on this device</label>
-      </fieldset>
-      <div id="nd-stockfish">
-        <fieldset class="sides">
-          <legend>Play as</legend>
-          <label><input type="radio" name="side" value="w" checked> White</label>
-          <label><input type="radio" name="side" value="b"> Black</label>
-          <label><input type="radio" name="side" value="random"> Random</label>
-        </fieldset>
-        <label class="level">Stockfish level <output id="level-name"></output>
-          <input type="range" id="level" name="level" min="1" max="10" step="1" value="3">
-        </label>
-        <label class="fr-same"><input type="checkbox" id="nd-eval"> Show the evaluation bar while playing</label>
-      </div>
-      <p id="nd-hex" class="fr-help" hidden>Stockfish doesn’t play hexagonal chess, so this is a game for two people taking turns on this device. To play someone elsewhere, use Play a friend.</p>
-      <div class="row">
-        <button type="submit" value="cancel">Cancel</button>
-        <button type="submit" value="start" class="primary">Start</button>
-      </div>
-    </form>
+  <!-- Change game mode -->
+  <dialog id="mode-box" class="box mode-box" aria-labelledby="mode-title">
+    <h2 id="mode-title">Game mode</h2>
+    <div id="mode-list" class="mode-list"></div>
+    <div class="row"><button type="button" id="mode-close">Close</button></div>
   </dialog>
 
-  <dialog id="friend-dialog" class="box">
+  <!-- Coming back to a game you were playing -->
+  <dialog id="resume-box" class="box resume-box" aria-labelledby="resume-title">
+    <h2 id="resume-title">Resume your game?</h2>
+    <ul id="resume-list" class="lobby-list"></ul>
+    <div class="row"><button type="button" id="resume-later">Not now</button></div>
+  </dialog>
+
+<dialog id="friend-dialog" class="box">
     <form method="dialog">
       <h2>Play a friend</h2>
-      <p class="fr-help">You get a link to send them. They don’t need an account.</p>
+      <p class="fr-help">You get a link to send them, and anyone can join it from Live games.</p>
       <fieldset class="sides variants">
         <legend>Game</legend>
         <label><input type="radio" name="fr-variant" value="chess" checked> Chess</label>
@@ -200,24 +265,13 @@
           <label>+ <input id="fr-b-inc" type="number" min="0" max="180" step="1" value="5"> s a move</label></div>
         <label class="fr-same"><input type="checkbox" id="fr-same" checked> The same time for both</label>
       </div>
-      <label class="fr-same fr-listed"><input type="checkbox" id="fr-listed"> List it in Live games, so anyone can join</label>
-      <label class="fr-same"><input type="checkbox" id="fr-eval"> Show the evaluation bar (to both of you, and anyone watching)</label>
+      <label class="fr-same fr-noclock"><input type="checkbox" id="fr-noclock"> No clock</label>
       <p id="fr-error" class="acc-error" role="alert"></p>
       <div class="row">
         <button type="submit" value="cancel">Cancel</button>
         <button type="submit" value="create" class="primary">Make the link</button>
       </div>
     </form>
-  </dialog>
-
-  <dialog id="lobby" class="box lobby" aria-labelledby="lobby-title">
-    <div class="lobby-head"><h2 id="lobby-title">Live games</h2><button type="button" id="lobby-close">Close</button></div>
-    <h3>Waiting for an opponent</h3>
-    <ul id="lobby-open" class="lobby-list"></ul>
-    <p id="lobby-open-none" class="lobby-none">No open games right now. Make one with Play a friend, and tick “List it in Live games”.</p>
-    <h3>Being played</h3>
-    <ul id="lobby-live" class="lobby-list"></ul>
-    <p id="lobby-live-none" class="lobby-none">Nobody’s playing a listed game right now.</p>
   </dialog>
 
   <dialog id="confirm" class="box">
@@ -231,10 +285,10 @@
   </dialog>
 
   <footer class="foot">
-    Stockfish runs in your browser, so nothing you play leaves this device.
+    Games are kept on the server for three months, under the name you chose. Stockfish runs in your browser.
     <a href="https://github.com/NathanMcCoy/chess">Source</a> (GPL-3.0)
   </footer>
 
-  <script type="module" src="js/app.js"></script>
+  <script type="module" src="/js/app.js"></script>
 </body>
 </html>

@@ -10,8 +10,8 @@ const box = (html, id) => {
   return m[0];
 };
 
-test('the hex page’s Play a friend and Live games boxes are the chess page’s, unchanged', () => {
+test('the hex page’s Play a friend and confirm boxes are the chess page’s, unchanged', () => {
   // online.js drives both pages' copies, so they mustn't drift apart
   const chess = page('index.html'), hex = page('hex/index.html');
-  for (const id of ['friend-dialog', 'lobby', 'confirm']) assert.equal(box(hex, id), box(chess, id), id);
+  for (const id of ['friend-dialog', 'confirm']) assert.equal(box(hex, id), box(chess, id), id);
 });

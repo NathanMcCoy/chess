@@ -5,6 +5,7 @@
 import hex from './variants/hex.js';
 import { hexBoard } from './boards/hexboard.js';
 import { getGame, joinGame, act, follow, clockText, timeText, askForGame, createGame, openLobby, gamePath, rematchButtons } from './online.js';
+import { nameChip, ensureName } from './name.js';
 import { RATING, RATINGS, rate, accuracy, whiteChance, evalText, fromPawns, HEX_K } from './review.js';
 
 const SAVE = 'chess.hex.v1';
@@ -64,7 +65,7 @@ function save() {
 
 // --- Who's who, and how it ended ----------------------------------------------------------------
 // "your friend" in a game by link, "your opponent" in one from Live games (who may be a stranger)
-const them = () => (!online && vsBot ? 'the bot' : online?.view.listed ? 'your opponent' : 'your friend');
+const them = () => (!online && vsBot ? 'the bot' : 'your opponent');
 const Them = () => them()[0].toUpperCase() + them().slice(1);
 function sideName(c) {
   if (!online && vsBot) return c === vsBot.side ? 'You' : `The bot (${LEVELS[vsBot.level].name})`;
@@ -497,7 +498,7 @@ function drawBar(score, turn) {
 // The evaluation bar while playing (your game's setting; for a game against a person, its maker's
 // choice, for both players): the bot, in a worker of its own, judges the position on the board, one
 // question at a time, always about where the board is now
-const showEval = () => (online ? !!online.view.evalBar : evalBar);
+const showEval = () => (online ? false : evalBar);   // games against people have no evaluation bar
 let evaler = null, evalBusy = false;
 let evalState = { key: null };
 function wantEval(at) {
@@ -648,8 +649,8 @@ async function openOnline(id, { join = false } = {}) {
   if (v.variant !== 'hex') return location.replace(gamePath(id, v.variant) + (join ? '&join=1' : ''));
   if (!v.you && v.status === 'waiting') {
     const side = v.players.w.joined ? 'b' : 'w';
-    const yours = timeText(v.times[side]), theirs = timeText(v.times[other(side)]);
-    const same = yours === theirs ? `${yours} each` : `you ${yours}, them ${theirs}`;
+    const yours = timeText(v.times?.[side]), theirs = timeText(v.times?.[other(side)]);
+    const same = !v.times ? 'no clock' : yours === theirs ? `${yours} each` : `you ${yours}, them ${theirs}`;
     if (!join && !(await confirmBox(`You’re invited to play ${NAME[side]} in hexagonal chess (${same}). Play?`, 'Play'))) return backHere(true);
     try {
       await joinGame(id);
@@ -726,7 +727,7 @@ function onlineStatus(over, turn, inCheck) {
   if (v.status === 'waiting') {
     if (!you) return 'Waiting for a second player.';
     if (v.rematchOf) return `Waiting for ${them()} to accept the rematch.`;
-    return v.listed ? 'Waiting for an opponent: your game is in Live games. You can also send the link below.' : 'Waiting for your friend: send them the link below.';
+    return 'Waiting for an opponent: your game is in Live games. You can also send the link below.';
   }
   let text = you ? (turn === you ? (inCheck ? 'Check! Your move.' : 'Your move.') : `${Them()}’s move.`) : `${NAME[turn]} to move.`;
   if (you && v.drawOffer === other(you)) text = `${Them()} offers a draw.`;
@@ -758,8 +759,8 @@ function renderOnline() {
 function renderClocks() {
   for (const [id, side] of [['bottom-player', orientation], ['top-player', other(orientation)]]) {
     const el = $(id).querySelector('.clock');
-    el.hidden = !online;
-    if (!online) continue;
+    el.hidden = !online?.view.clocks;   // a game against a person, if it has a clock
+    if (el.hidden) continue;
     const v = online.view;
     const running = v.running === side;
     const ms = v.clocks[side] - (running ? performance.now() - online.at : 0);
@@ -946,6 +947,8 @@ addEventListener('popstate', () => {
 });
 
 // --- Starting up --------------------------------------------------------------------------------
+nameChip($('name-chip'));
+ensureName();   // first visit: choose a display name (games against people are played under it)
 load();
 render();
 const params = new URLSearchParams(location.search);
