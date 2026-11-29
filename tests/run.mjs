@@ -83,7 +83,8 @@ async function openBot(page, options) {
 }
 // Starting a game from the New game page
 async function newGame(page, { against = 'person', side = 'w', level, evalBar, tc, times } = {}) {
-  await page.locator('#menu a[data-view=new]:visible, .tile.primary:visible').first().click();
+  // (New game shows on home, where the menu is hidden: no click needed when it's already open)
+  if (await page.locator('#v-new').isHidden()) await page.locator('#menu a[data-view=new]:visible, .tile.primary:visible').first().click();
   const f = page.locator('#new-form');
   await f.waitFor();
   await f.locator(`input[name=against][value=${against}]`).check({ force: true });
@@ -169,6 +170,16 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await page.locator('#v-new:not([hidden])').waitFor();
   check(who, await page.locator('input[name=against][value=person]').isChecked() && await page.locator('#ng-person').isVisible() && await page.locator('#ng-bot').isHidden(),
     'New game starts on playing a person, with time controls');
+  const sides = await page.locator('#ng-side label').allInnerTexts();
+  check(who, JSON.stringify(sides) === '["Random","White","Black"]' && await page.locator('input[name=side][value=random]').isChecked(),
+    'Play as starts on Random, the first of the three (bug 15)', JSON.stringify(sides));
+  check(who, await page.locator('#home-board').isVisible() && await page.locator('#home-tiles').isHidden() && await page.locator('#v-new').isVisible(),
+    'New game takes the four places\' room beside the board (bug 16)');
+  await page.locator('#v-new .back').click();
+  await page.locator('#home-tiles').waitFor();
+  check(who, await page.locator('#v-new').isHidden() && new URL(page.url()).hash === '', 'Back puts the four places back', page.url());
+  await page.locator('.tile.primary').click();
+  await page.locator('#v-new:not([hidden])').waitFor();
   await page.locator('input[name=against][value=bot]').check({ force: true });
   await page.locator('#level').evaluate(el => { el.value = '9'; el.dispatchEvent(new Event('input', { bubbles: true })); });
   check(who, await page.locator('#ng-bot').isVisible() && await page.locator('#ng-person').isHidden() && (await page.locator('#level-name').innerText()) === '9: Grandmaster',
@@ -720,7 +731,7 @@ async function hexGame(page, { against = 'local', color = 'w', level = 1, start 
 }
 // Starting a hex game from the New game page (the page is in hex mode already)
 async function hexNewGame(page, { against = 'local', side = 'w', level, evalBar, tc } = {}) {
-  await page.locator('#menu a[data-view=new]:visible, .tile.primary:visible').first().click();
+  if (await page.locator('#v-new').isHidden()) await page.locator('#menu a[data-view=new]:visible, .tile.primary:visible').first().click();
   const f = page.locator('#new-form');
   await f.waitFor();
   await f.locator(`input[name=against][value=${against}]`).check({ force: true });

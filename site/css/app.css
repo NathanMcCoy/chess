@@ -573,3 +573,10 @@ body[data-view="home"] .top .menu { visibility: hidden; }
 @media (max-width: 860px) {
   body[data-view="home"] .top .menu { display: none; }
 }
+/* New game, in place of the four places (bug 16, Nov 29) */
+.home-side [hidden] { display: none !important; }
+.home-new-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.home-new-head h2 { margin: 0; font-size: 1.2rem; }
+.home-new-head .back { color: var(--accent); font-weight: 700; text-decoration: none; padding: 4px 2px; }
+.home-new-head .back:hover { text-decoration: underline; }
+.home-new .new-form { padding: 16px; }
