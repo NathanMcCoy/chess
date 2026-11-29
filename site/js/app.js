@@ -1060,7 +1060,7 @@ $('ob-decline').onclick = () => onlineAction('decline');
 $('ob-abort').onclick = () => onlineAction('abort', ['Call off this game? It won’t count for either side.', 'Call off']);
 
 // --- The places: home, New game, Live games, View games ----------------------------------------
-const VIEWS = ['home', 'new', 'live', 'games', 'game'];
+const VIEWS = ['home', 'new', 'live', 'past', 'game'];
 let leaving = [];   // what to stop when the page shown changes (live lists)
 function showView(name) {
   for (const v of VIEWS) $(`v-${v}`).hidden = v !== name;
@@ -1086,7 +1086,8 @@ function route() {
   const h = location.hash.replace(/^#/, '');
   if (h === 'new') return showNew();
   if (h === 'live') return showLive();
-  if (h.startsWith('games')) return showGames(h === 'games/past' ? 'past' : 'live');
+  if (h === 'past' || h === 'games/past') return showPast();
+  if (h === 'games') return showLive();   // the old View games > Live
   showView('home');
 }
 function go(path) { history.pushState(null, '', path); route(); }
@@ -1169,9 +1170,11 @@ function showLive() {
   show({ open: [] });
   $('live-none').hidden = true;
   leaving.push(followLobby(show));
+  $('live-error').textContent = '';
+  loadLive();   // and the games being played, to watch
 }
 
-// View games: games being played (a picture of each, as it was when the page opened), and past games
+// Games in lists: being played (in Live games, a picture of each as it was when the page opened), and past games
 function card(g, { past = false } = {}) {
   const a = document.createElement('a');
   a.className = 'game-card';
@@ -1207,13 +1210,9 @@ function card(g, { past = false } = {}) {
 }
 
 let pastNext = null, pastLoad = 0;   // pastLoad: numbers each load, so only the newest one draws
-async function showGames(tab) {
-  showView('games');
-  for (const t of document.querySelectorAll('#v-games [data-tab]')) t.setAttribute('aria-selected', String(t.dataset.tab === tab));
-  $('games-live').hidden = tab !== 'live';
-  $('games-past').hidden = tab !== 'past';
+async function showPast() {
+  showView('past');
   $('games-error').textContent = '';
-  if (tab === 'live') return loadLive();
   $('games-past-grid').replaceChildren();
   pastNext = null;
   return loadPast(true);
@@ -1227,7 +1226,7 @@ async function loadLive() {
     if (mine !== liveLoad) return;
     $('games-live-grid').replaceChildren(...games.map(g => card(g)));
     $('games-live-none').hidden = $('games-live-grid').children.length > 0;
-  } catch (e) { $('games-error').textContent = `Couldn’t load the games: ${e.message}`; }
+  } catch (e) { $('live-error').textContent = `Couldn’t load the games being played: ${e.message}`; }
 }
 async function loadPast(fresh = false) {
   const mine = fresh ? ++pastLoad : pastLoad;

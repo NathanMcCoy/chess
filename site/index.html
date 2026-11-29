@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Chess · pacificfish</title>
-  <meta name="description" content="Play chess against a friend, anyone online, or Stockfish at ten strengths. Watch live games and review past ones.">
+  <meta name="description" content="Play chess against a friend, anyone online, or Stockfish at ten strengths. Watch games being played and review past ones.">
   <meta name="theme-color" content="#0d2a3a">
   <!-- The icon (made by tools/build-icons.mjs from favicon.svg) -->
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
@@ -28,7 +28,7 @@
   <nav class="menu" id="menu" aria-label="Chess" hidden>
     <a href="/#new" data-nav data-view="new">New game</a>
     <a href="/#live" data-nav data-view="live">Live games</a>
-    <a href="/#games" data-nav data-view="games">View games</a>
+    <a href="/#past" data-nav data-view="past">Past games</a>
     <button type="button" class="mode-open"><span class="wide-only">Mode: </span>Chess</button>
   </nav>
 
@@ -37,8 +37,8 @@
     <h1 class="home-title">Chess</h1>
     <div class="tiles">
       <a class="tile primary" href="/#new" data-nav><b>New game</b><span>Play a person, or Stockfish</span></a>
-      <a class="tile" href="/#live" data-nav><b>Live games</b><span>Join a game someone’s waiting to play</span></a>
-      <a class="tile" href="/#games" data-nav><b>View games</b><span>Watch games being played, or review past ones</span></a>
+      <a class="tile" href="/#live" data-nav><b>Live games</b><span>Join a game someone’s waiting to play, or watch one being played</span></a>
+      <a class="tile" href="/#past" data-nav><b>Past games</b><span>Replay and review finished games</span></a>
       <button type="button" class="tile mode-open"><b>Change game mode</b><span id="mode-now">Now: Chess</span></button>
     </div>
   </main>
@@ -92,28 +92,29 @@
     </form>
   </main>
 
-  <!-- Live games: open games waiting for an opponent -->
-  <main id="v-live" class="view page" hidden>
+  <!-- Live games: open games waiting for an opponent (to join), and games being played (to watch) -->
+  <main id="v-live" class="view page wide" hidden>
     <h1>Live games</h1>
-    <p class="lead">Games waiting for an opponent. Press Play to join one.</p>
-    <ul id="live-open" class="lobby-list"></ul>
-    <p id="live-none" class="lobby-none">Nobody’s waiting for an opponent right now. <a href="/#new" data-nav>Start a game</a> and it’ll show here for others to join.</p>
-    <p id="live-mine" class="lobby-none" hidden></p>
-  </main>
-
-  <!-- View games: being played now, and finished -->
-  <main id="v-games" class="view page wide" hidden>
-    <h1>View games</h1>
-    <div class="tabs" role="tablist">
-      <a role="tab" href="/#games" data-nav data-tab="live" aria-selected="true">Live</a>
-      <a role="tab" href="/#games/past" data-nav data-tab="past" aria-selected="false">Past games</a>
-    </div>
-    <section id="games-live" aria-label="Games being played">
-      <div class="list-head"><p class="lead">Games being played now. Each picture is the position when you opened this page.</p><button type="button" id="games-refresh">Refresh</button></div>
+    <section aria-labelledby="live-open-title">
+      <h2 id="live-open-title" class="list-title">Waiting for an opponent</h2>
+      <p class="lead">Press Play to join one.</p>
+      <ul id="live-open" class="lobby-list"></ul>
+      <p id="live-none" class="lobby-none">Nobody’s waiting for an opponent right now. <a href="/#new" data-nav>Start a game</a> and it’ll show here for others to join.</p>
+      <p id="live-mine" class="lobby-none" hidden></p>
+    </section>
+    <section id="games-live" aria-labelledby="games-live-title">
+      <div class="list-head"><h2 id="games-live-title" class="list-title">Being played</h2><button type="button" id="games-refresh">Refresh</button></div>
+      <p class="lead">Open one to watch. Each picture is the position when you opened this page.</p>
       <div id="games-live-grid" class="grid"></div>
       <p id="games-live-none" class="lobby-none" hidden>Nobody’s playing right now.</p>
     </section>
-    <section id="games-past" aria-label="Finished games" hidden>
+    <p id="live-error" class="acc-error" role="alert"></p>
+  </main>
+
+  <!-- Past games: finished games, to replay and review -->
+  <main id="v-past" class="view page wide" hidden>
+    <h1>Past games</h1>
+    <section id="games-past" aria-label="Finished games">
       <p class="lead">Finished games from the last three months. Open one to replay and review it.</p>
       <div id="games-past-grid" class="grid"></div>
       <p id="games-past-none" class="lobby-none" hidden>No finished games yet.</p>

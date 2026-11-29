@@ -391,7 +391,8 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
     },
 
     // The games of yours still going, for "Resume your game?": seats is { id: seat key } from the
-    // browser. Newest first.
+    // browser. Newest first. Only games with a move played: one with none (still waiting for an
+    // opponent, or just started) is nothing to come back to.
     mine(seats) {
       if (!seats || typeof seats !== 'object') return [];
       const out = [];
@@ -399,8 +400,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
         let g;
         try { g = load(id); } catch { continue; }
         const you = seatOf(g, seat);
-        if (!you || !['playing', 'waiting'].includes(g.status) || stale(g)) continue;
-        if (g.status === 'waiting' && g.created < now() - KEEP.listed) continue;
+        if (!you || g.status !== 'playing' || !g.moves.length || stale(g)) continue;
         out.push({ ...card(g), you });
       }
       return out.sort((a, b) => b.active - a.active);

@@ -317,19 +317,24 @@ test('the sweep also runs when the server starts', () => {
 });
 
 // --- Resume, Live games and View games -------------------------------------------------------
-test('your games still going, newest first, for Resume', () => {
+test('your games still going, with a move played, newest first, for Resume', () => {
   const { games, clock } = setup();
   const bot = games.create({ against: 'bot', color: 'w', level: 3, name: 'Ann' });
+  games.move(bot.id, bot.seat, 'e2e4');
   clock.t += 1000;
   const person = games.create({ color: 'b', times: TEN_FIVE, name: 'Ann' });
+  const bob = games.join(person.id, null, 'Bob').seat;   // Bob plays White
+  const fresh = games.create({ against: 'bot', color: 'w', level: 3, name: 'Ann' });   // no move yet
+  const waiting = games.create({ color: 'w', times: TEN_FIVE, name: 'Ann' });          // nobody joined
   const done = games.create({ against: 'bot', color: 'w', level: 3, name: 'Ann' });
   games.resign(done.id, done.seat);
-  const mine = games.mine({ [bot.id]: bot.seat, [person.id]: person.seat, [done.id]: done.seat, nope: 'x', [bot.id + 'x']: 'y' });
-  assert.deepEqual(mine.map(g => [g.id, g.you, g.status]), [[person.id, 'b', 'waiting'], [bot.id, 'w', 'playing']]);
+  const all = { [bot.id]: bot.seat, [person.id]: person.seat, [fresh.id]: fresh.seat, [waiting.id]: waiting.seat, [done.id]: done.seat, nope: 'x' };
+  assert.deepEqual(games.mine(all).map(g => [g.id, g.you]), [[bot.id, 'w']], 'not a game with no moves, waiting or not, nor a finished one');
+  clock.t += 1000;
+  games.move(person.id, bob, 'e2e4');
+  assert.deepEqual(games.mine(all).map(g => [g.id, g.you]), [[person.id, 'b'], [bot.id, 'w']], 'once a move is played it’s offered, newest first');
   assert.deepEqual(games.mine({ [bot.id]: 'wrong seat' }), []);
   assert.deepEqual(games.mine(null), []);
-  clock.t += 3_600_001;
-  assert.deepEqual(games.mine({ [person.id]: person.seat }), [], 'a waiting game is offered for an hour');
 });
 
 test('Live games lists games waiting for an opponent, while their maker is here, for an hour', () => {

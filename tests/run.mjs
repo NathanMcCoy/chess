@@ -148,7 +148,7 @@ async function flow(page, who, { touch, mouse, freshPage }) {
 
   // Home: the four places
   const tiles = await page.locator('#v-home .tile').allInnerTexts();
-  check(who, tiles.length === 4 && /^New game/.test(tiles[0]) && /^Live games/.test(tiles[1]) && /^View games/.test(tiles[2]) && /^Change game mode/.test(tiles[3]), 'home has the four places', JSON.stringify(tiles.map(t => t.split('\n')[0])));
+  check(who, tiles.length === 4 && /^New game/.test(tiles[0]) && /^Live games/.test(tiles[1]) && /^Past games/.test(tiles[2]) && /^Change game mode/.test(tiles[3]), 'home has the four places', JSON.stringify(tiles.map(t => t.split('\n')[0])));
   const zoom = await page.evaluate(() => getComputedStyle(document.documentElement).touchAction);
   check(who, zoom === 'manipulation', 'no double-tap zoom on the page', zoom);
   const icons = await iconProblems(page);
@@ -267,14 +267,14 @@ async function flow(page, who, { touch, mouse, freshPage }) {
     check(who, await page.locator('#board svg.cg-shapes line, svg.cg-shapes circle').count() === 0, 'a click clears them');
   }
 
-  // Watched from View games > Live by someone else, who can turn on the bar and Stockfish's lines
+  // Watched from Live games (Being played) by someone else, who can turn on the bar and Stockfish's lines
   const watcher = await freshPage();
-  await watcher.goto('/#games');
+  await watcher.goto('/#live');
   const liveCard = watcher.locator(`#games-live-grid .game-card[data-id="${firstId}"]`);
   await liveCard.waitFor();
   const liveText = (await liveCard.innerText()).replace(/\s+/g, ' ').trim();
   check(who, liveText.startsWith(`${me} Stockfish 1`) && /1 move, White to move/.test(liveText) && await liveCard.locator('.thumb piece').count() === 32,
-    'View games > Live lists your game against Stockfish, with a picture of the position', liveText);
+    'Live games lists your game against Stockfish under Being played, with a picture of the position', liveText);
   await liveCard.click();
   await waitMoves(watcher, 2, 'the watcher opening it');
   check(who, (await status(watcher)) === `${me} (White) to move.` && await watcher.locator('#watch-box').isVisible() && await watcher.locator('#undo').isHidden() && await watcher.locator('#resign').isHidden(),
@@ -486,9 +486,8 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await rv.locator('#rv-exit').click();
   check(who, await rv.locator('#review').isHidden() && await rv.locator('#evalbar').isHidden() && await rv.locator('.actions').isVisible() && await rv.locator('#review-game').isVisible(), 'Done leaves the review');
 
-  // View games > Past games: the finished game, with who played and who won; it opens for review
-  await rv.locator('#menu a[data-view=games]').click();
-  await rv.locator('[data-tab=past]').click();
+  // Past games: the finished game, with who played and who won; it opens for review
+  await rv.locator('#menu a[data-view=past]').click();
   const pastCard = rv.locator(`#games-past-grid .game-card[data-id="${rvId}"]`);
   for (let i = 0; i < 8 && !(await pastCard.count()); i++) {
     await rv.locator('#games-past-grid .game-card').first().waitFor();
@@ -571,7 +570,7 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   check(who, /draw, by agreement/.test(await status(viewer)) && await viewer.locator('#ob-draw').isHidden(), 'a third person can see it', await status(viewer));
   for (const p of [host, guest, viewer]) await p.close();
 
-  // Live games: a game is found and joined from the list by a stranger, then watched from View games
+  // Live games: a game is found and joined from the list by a stranger, then watched from the same page
   // by a third person. The devices share one test server, so each finds its own game by id.
   const maker = await freshPage();
   const makerName = await nameOf(maker);
@@ -599,12 +598,12 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await move(maker, 'e2', 'e4', touch);
   await waitMoves(seeker, 1, 'e4 reaching the seeker');
 
-  // The third person finds it in View games > Live, and watches
-  await viewer2.locator('#menu a[data-view=games]').click();
+  // The third person, still on Live games, presses Refresh and finds it under Being played
+  await viewer2.locator('#games-refresh').click();
   const live = viewer2.locator(`#games-live-grid .game-card[data-id="${lid}"]`);
   await live.waitFor();
   const lt = (await live.innerText()).replace(/\s+/g, ' ').trim();
-  check(who, lt === `${makerName} ${seekerName} 5+3 each · 1 move, Black to move`, 'View games > Live lists it, with both names', lt);
+  check(who, lt === `${makerName} ${seekerName} 5+3 each · 1 move, Black to move`, 'Being played lists it, with both names', lt);
   await live.click();
   await waitMoves(viewer2, 1, 'the watcher opening it');
   check(who, (await status(viewer2)) === `${seekerName} (Black) to move.` && await viewer2.locator('#ob-draw').isHidden(), 'it shows live, with nothing to play', await status(viewer2));
@@ -1142,12 +1141,12 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   await host.waitForFunction(() => document.querySelectorAll('#moves button').length === 2);
   check(who, (await status(host)) === 'Your move.', 'and back');
 
-  // Watched from the chess page's View games: its picture is a hex board, and it opens on the hex page
-  await viewer.goto('/#games');
+  // Watched from the chess page's Live games: its picture is a hex board, and it opens on the hex page
+  await viewer.goto('/#live');
   const live = viewer.locator(`#games-live-grid .game-card[data-id="${id}"]`);
   await live.waitFor();
   const lt = (await live.innerText()).replace(/\s+/g, ' ').trim();
-  check(who, lt.endsWith('Hexagonal · 5+3 each · 1 move, White to move') && await live.locator('.thumb-hex piece').count() === 36, 'View games lists it as being played, with a hex picture', lt);
+  check(who, lt.endsWith('Hexagonal · 5+3 each · 1 move, White to move') && await live.locator('.thumb-hex piece').count() === 36, 'Live games lists it as being played, with a hex picture', lt);
   await live.click();
   await viewer.waitForURL(/\/hex\?g=/);
   await viewer.waitForFunction(() => document.querySelectorAll('#moves button').length === 2);
