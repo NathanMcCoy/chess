@@ -297,6 +297,18 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await waitMoves(page, 2, 'taken back');
   check(who, (await status(page)) === 'Your move.', 'Take back undoes your move and its answer');
 
+  // On the live site, stop here: the rest finishes games, which would then be listed in everyone's
+  // Past games for three months. This one is called off (not kept), and the rest is checked here only.
+  if (remote) {
+    const gone = await page.evaluate(async id => {
+      const seat = JSON.parse(localStorage.getItem('chess.seats.v1'))[id].seat;
+      const r = await fetch(`/api/games/${id}/abort`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'chess' }, body: JSON.stringify({ seat }) });
+      return (await r.json()).status;
+    }, firstId);
+    check(who, gone === 'aborted', 'the live site’s test game is called off, so it isn’t kept', gone);
+    return;
+  }
+
   // As Black, at level 10, with the evaluation bar: the board turns round and Stockfish starts
   await newGame(page, { against: 'bot', side: 'b', level: 10, evalBar: true });
   await waitMoves(page, 1, 'Stockfish opening as White');
