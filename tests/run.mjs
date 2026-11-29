@@ -582,18 +582,18 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   const seekerName = await nameOf(seeker);
   await seeker.goto('/');
   await seeker.locator('#v-home .tile', { hasText: 'Live games' }).click();
-  const row = seeker.locator(`#live-open li[data-id="${lid}"]`);
+  const row = seeker.locator(`#live-open [data-id="${lid}"]`);
   await row.waitFor();
   check(who, (await row.innerText()).replace(/\s+/g, ' ').trim() === `${makerName} You’d play Black · 5+3 each Play`, 'Live games lists it, by name, with the side and times', (await row.innerText()).replace(/\s+/g, ' '));
   // A third person also has Live games open: the game leaves their list once it's taken
   const viewer2 = await freshPage();
   await viewer2.goto('/#live');
-  await viewer2.locator(`#live-open li[data-id="${lid}"]`).waitFor();
+  await viewer2.locator(`#live-open [data-id="${lid}"]`).waitFor();
   await row.getByRole('button', { name: 'Play' }).click();
   await waitStatus(seeker, new RegExp(`^${makerName}’s move\\.$`), 'joining from the list');
   check(who, await seeker.locator('#confirm[open]').count() === 0 && await seeker.locator('#board.orientation-black').count() === 1, 'Play joins straight away, as Black');
-  await viewer2.locator(`#live-open li[data-id="${lid}"]`).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
-  check(who, await viewer2.locator(`#live-open li[data-id="${lid}"]`).count() === 0, 'and it leaves everyone’s Live games list');
+  await viewer2.locator(`#live-open [data-id="${lid}"]`).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+  check(who, await viewer2.locator(`#live-open [data-id="${lid}"]`).count() === 0, 'and it leaves everyone’s Live games list');
   await waitStatus(maker, /^Your move\.$/, 'the maker seeing the join');
   await move(maker, 'e2', 'e4', touch);
   await waitMoves(seeker, 1, 'e4 reaching the seeker');

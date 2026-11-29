@@ -11,7 +11,7 @@ import { Engine, LEVELS } from './engine.js';
 import { RATING, RATINGS, rate, accuracy, whiteChance, evalText } from './review.js';
 import {
   getGame, joinGame, act, follow, clockText, timeText, bothTimes, createGame, gamePath, rematchButtons,
-  followLobby, lobbyRow, myGames, liveGames, pastGames, allSeats, seatFor,
+  followLobby, myGames, liveGames, pastGames, allSeats, seatFor,
 } from './online.js';
 import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
@@ -1162,7 +1162,7 @@ function showLive() {
   const show = ({ open }) => {
     const others = open.filter(g => !mine.has(g.id) && !seatFor(g.id));
     const own = open.length - others.length;
-    $('live-open').replaceChildren(...others.map(g => lobbyRow(g, () => go(`${gamePath(g.id, g.variant)}&join=1`))));
+    $('live-open').replaceChildren(...others.map(g => openCard(g)));
     $('live-none').hidden = others.length > 0;
     $('live-mine').hidden = !own;
     $('live-mine').textContent = own ? `Your own waiting game${own === 1 ? ' isn’t' : 's aren’t'} shown here.` : '';
@@ -1207,6 +1207,34 @@ function card(g, { past = false } = {}) {
   }
   a.append(who, detail);
   return a;
+}
+
+// A game waiting for an opponent: like the cards below it, with the starting position seen from the
+// side you'd play, and Play (the whole card plays)
+const START = { chess: chessRules.start(), hex: hexRules.start() };
+function openCard(g) {
+  const play = () => go(`${gamePath(g.id, g.variant)}&join=1`);
+  const box = document.createElement('div');
+  box.className = 'game-card open-card';
+  box.dataset.id = g.id;
+  box.onclick = e => { if (!e.target.closest('button')) play(); };
+  const maker = otherSide(g.side);
+  const who = document.createElement('div');
+  who.className = 'gc-who';
+  const line = document.createElement('span');
+  line.className = `gc-side ${maker}`;
+  line.textContent = g.by || 'Guest';
+  who.append(line);
+  const detail = document.createElement('div');
+  detail.className = 'gc-detail';
+  detail.textContent = `${g.variant === 'hex' ? 'Hexagonal · ' : ''}You’d play ${COLOR_NAME[g.side]} · ${bothTimes(g.times)}`;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'primary';
+  b.textContent = 'Play';
+  b.onclick = play;
+  box.append(thumb(g.variant, START[g.variant] || START.chess, g.side), who, detail, b);
+  return box;
 }
 
 let pastNext = null, pastLoad = 0;   // pastLoad: numbers each load, so only the newest one draws

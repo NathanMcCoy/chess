@@ -532,3 +532,8 @@ body.no-game #v-game .play, body.no-game #v-game .panel > :not(#status) { displa
    shrinking under their own rows and spilling over the list) */
 .panel > * { flex-shrink: 0; }
 .panel > .moves { flex-shrink: 1; }
+
+/* A game waiting for an opponent: the same card, with Play at the bottom */
+.open-card { cursor: pointer; }
+.open-card:hover { border-color: var(--accent); }
+.page .open-card button.primary { width: 100%; margin-top: 2px; }
