@@ -53,10 +53,16 @@ export const act = (id, action, extra = {}) => call(`/api/games/${encodeURICompo
 
 // The game, live: calls onGame with the whole game each time it changes. EventSource reconnects by
 // itself after a dropped connection, and the server sends the whole game again then.
+// Live streams are closed when the page is left: WebKit reports one cut off by leaving as an error
+const streams = new Set();
+addEventListener('pagehide', () => { for (const es of streams) es.close(); streams.clear(); });
+const open = url => { const es = new EventSource(url); streams.add(es); return es; };
+const shut = es => () => { es.close(); streams.delete(es); };
+
 export function follow(id, onGame) {
-  const es = new EventSource(`/api/games/${encodeURIComponent(id)}/events`);
+  const es = open(`/api/games/${encodeURIComponent(id)}/events`);
   es.addEventListener('game', e => { try { onGame(JSON.parse(e.data)); } catch { /* a broken message: the next one fixes it */ } });
-  return () => es.close();
+  return shut(es);
 }
 
 // 1:05:09, 4:07, or 0:08.3 in the last ten seconds
@@ -164,9 +170,9 @@ export function lobbyRow(g, onPlay) {
 // Live games, kept up to date from the server while open: calls onList({ open }) on every change.
 // Returns a function that stops it.
 export function followLobby(onList) {
-  const es = new EventSource('/api/lobby/events');
+  const es = open('/api/lobby/events');
   es.addEventListener('lobby', e => { try { onList(JSON.parse(e.data)); } catch { /* the next one fixes it */ } });
-  return () => es.close();
+  return shut(es);
 }
 
 // The hex page's Live games box: open games to join. onPick(id, 'play', variant).
