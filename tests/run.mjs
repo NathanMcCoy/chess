@@ -1239,7 +1239,10 @@ async function watchedPage(context) {
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
+  // WebKit reports a live stream (EventSource) cut off by a reload or by leaving the page as an
+  // error, even with the stream closed on pagehide: that is noise from leaving, not a fault
+  const leaving = /^\/[\d.:]+\/api\/(games\/[\w-]+|lobby)\/events due to access control checks\.$/;
+  page.on('pageerror', e => { if (!leaving.test(e.message)) errors.push(e.message); });
   await page.addInitScript(() => addEventListener('securitypolicyviolation', e => console.log(`CSP blocked ${e.violatedDirective}: ${e.blockedURI || 'inline'}`)));
   page.on('console', m => { if (!page.shooting && /^CSP blocked|Content Security Policy|Refused to/.test(m.text())) errors.push(m.text()); });
   page.on('dialog', d => { errors.push(`browser popup: ${d.message()}`); d.dismiss(); });
