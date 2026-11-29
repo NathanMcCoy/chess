@@ -45,6 +45,8 @@ export function handle(req, res, api) {
   // The path straight from the request line, without its ?query. (Not new URL(): it reads a path
   // starting with // as another host, so "//" became a 400.) file() keeps it inside site/.
   try { path = decodeURIComponent(req.url.split('?')[0]); } catch { return send(res, 400, 'text/plain', 'Bad request'); }
+  // Hexagonal chess is a mode of the same page (/hex, /hex?g=<id>, /hex#new ...)
+  if (path === '/hex' || path === '/hex/') path = '/index.html';
   if (path === '/healthz') return send(res, 200, 'application/json', JSON.stringify({ ok: true }), { 'Cache-Control': 'no-store' });
   if (path.startsWith('/api/') && api) return api(req, res, path, new URLSearchParams(req.url.split('?')[1] || ''));
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
@@ -52,10 +54,11 @@ export function handle(req, res, api) {
 }
 
 // Starts listening; port 0 picks a free one (the tests do). Resolves with the http.Server. Without
-// a dataDir there are no games: /api/ answers 503.
-export function start({ port = 3000, host = '0.0.0.0', dataDir = null } = {}) {
+// a dataDir there are no games: /api/ answers 503. startFrom: games may start from a given position
+// (the browser tests set up hex positions so; the site itself never does).
+export function start({ port = 3000, host = '0.0.0.0', dataDir = null, startFrom = false } = {}) {
   const db = dataDir ? openDb(dataDir) : null;
-  const api = makeApi({ db });
+  const api = makeApi({ db, startFrom });
   const server = createServer((req, res) => {
     Promise.resolve(handle(req, res, api)).catch(() => { if (!res.headersSent) send(res, 500, 'text/plain', 'Something went wrong'); });
   });

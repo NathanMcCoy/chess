@@ -1,6 +1,6 @@
 // Games on the server, the page's side (the server's is server/games.mjs): making a game and its
 // link, joining one, the live stream of the game, sending moves, the clocks, and the lists of games.
-// app.js (and hexgame.js) show the game. Every game is played under your display name (name.js).
+// app.js shows the game (in every mode). Every game is played under your display name (name.js).
 import { ensureName, currentName } from './name.js';
 const $ = id => document.getElementById(id);
 const SEATS = 'chess.seats.v1';   // game id -> { seat, color }: your seat key for each game you play
@@ -142,30 +142,8 @@ export function askForGame(variant = 'chess', preset = null) {
 // Both sides' times: "10+5 each", or "White 3+2, Black 10+5"
 export const bothTimes = t => (!t ? 'no clock' : timeText(t.w) === timeText(t.b) ? `${timeText(t.w)} each` : `White ${timeText(t.w)}, Black ${timeText(t.b)}`);
 const SIDE = { w: 'White', b: 'Black' };
-// Which game it is, before its details: only hexagonal chess says so, as most games are chess
-const kind = g => (g.variant === 'hex' ? 'Hexagonal · ' : '');
-// Where a game is played: chess on the main page, hexagonal chess on /hex
+// A game's address: under /hex for hexagonal chess (the same page, in that mode)
 export const gamePath = (id, variant) => `${variant === 'hex' ? '/hex' : '/'}?g=${encodeURIComponent(id)}`;
-
-// The rows of Live games: each open game waiting for an opponent, with who made it, the side you'd
-// play and the times, and a Play button. Used by the main page's Live games and the hex page's box.
-export function lobbyRow(g, onPlay) {
-  const li = document.createElement('li');
-  li.dataset.id = g.id;
-  const what = document.createElement('div');
-  what.className = 'lg-what';
-  const a = document.createElement('div'); a.className = 'lg-who'; a.textContent = g.by || 'Guest';
-  const b = document.createElement('div'); b.className = 'lg-detail';
-  b.textContent = `${kind(g)}You’d play ${SIDE[g.side]} · ${bothTimes(g.times)}`;
-  what.append(a, b);
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.textContent = 'Play';
-  button.className = 'primary';
-  button.onclick = () => onPlay(g);
-  li.append(what, button);
-  return li;
-}
 
 // Live games, kept up to date from the server while open: calls onList({ open }) on every change.
 // Returns a function that stops it.
@@ -175,23 +153,7 @@ export function followLobby(onList) {
   return shut(es);
 }
 
-// The hex page's Live games box: open games to join. onPick(id, 'play', variant).
-export function openLobby(onPick) {
-  const box = $('lobby');
-  let picked = null;
-  const done = g => { picked = { id: g.id, variant: g.variant || 'chess' }; box.close(); };
-  const show = ({ open }) => {
-    $('lobby-open').replaceChildren(...open.map(g => lobbyRow(g, done)));
-    $('lobby-open-none').hidden = open.length > 0;
-  };
-  const stop = followLobby(show);
-  $('lobby-close').onclick = () => box.close();
-  box.addEventListener('close', () => { stop(); if (picked) onPick(picked.id, 'play', picked.variant); }, { once: true });
-  show({ open: [] });
-  box.showModal();
-}
-
-// settings: { variant, against: 'person' | 'bot', color, times (null: no clock), level, evalBar }
+// settings: { variant, against: 'person' | 'bot' | 'local', color, times (null: no clock), level, evalBar }
 export async function createGame(settings) {
   const r = await call('/api/games', { variant: 'chess', ...settings, name: await playAs() });   // settings.variant, if given, wins
   keepSeat(r.id, r.seat, r.color);

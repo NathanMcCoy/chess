@@ -1,9 +1,10 @@
 // The /api/ routes: every game, between people or against Stockfish (games.mjs). There are no
 // accounts: each player sends the display name they chose, and a seat key (in the body, or the
 // X-Seat header for GETs) says which side of a game is theirs.
-//   POST /api/games    { variant, against: 'person' | 'bot', color, times, level, evalBar, name }
+//   POST /api/games    { variant, against: 'person' | 'bot' | 'local', color, times, level, evalBar, name }
 //                                                             -> 201 { id, seat, color }  (times: null for no clock;
-//                                                                level, evalBar: against Stockfish)
+//                                                                level, evalBar: against the bot; local: two
+//                                                                players on one device)
 //   GET  /api/games/ID                                        -> the game ("you": your side, if any)
 //   GET  /api/games/ID/events                                 -> the game, then again on every change (SSE)
 //   POST /api/games/ID/join { seat, name, proof }             -> { seat, color }
@@ -66,14 +67,14 @@ class Limit {
   }
 }
 
-export function makeApi({ db, now = () => Date.now() }) {
+export function makeApi({ db, now = () => Date.now(), startFrom = false }) {
   const limits = { games: new Limit(60, 60) };
 
   // Everyone with a game open gets it again, whole, whenever it changes: Server-Sent Events, a
   // response the browser keeps open (EventSource; it reconnects by itself). A comment line every
   // 25 s keeps quiet connections from being closed on the way (Cloudflare drops idle ones).
   const watchers = new Map();   // game id -> the responses watching it
-  const games = db ? makeGames(db, { now, changed: id => tell(id) }) : null;
+  const games = db ? makeGames(db, { now, changed: id => tell(id), startFrom }) : null;
   function tell(id) {
     lobbyChanged();
     const open = watchers.get(id);
@@ -155,7 +156,7 @@ export function makeApi({ db, now = () => Date.now() }) {
           const body = await readJson(req);
           return reply(res, 201, games.create({
             variant: body.variant, against: body.against, color: body.color, times: body.times ?? null,
-            level: body.level, evalBar: body.evalBar === true, name: body.name,
+            level: body.level, evalBar: body.evalBar === true, name: body.name, start: body.start ?? null,
           }));
         }
         if (id && !action && req.method === 'GET') return reply(res, 200, games.get(id, req.headers['x-seat']));

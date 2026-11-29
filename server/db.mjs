@@ -102,6 +102,8 @@ export const STEPS = [
    DROP TABLE current_games;
    DROP TABLE sessions;
    DROP TABLE accounts;`,
+  // 7: two players on one device: one seat plays both sides (both seat columns hold its hash)
+  `ALTER TABLE games ADD COLUMN local INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDb(dir, { upTo = STEPS.length } = {}) {

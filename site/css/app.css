@@ -527,6 +527,7 @@ body.no-game #v-game .play, body.no-game #v-game .panel > :not(#status) { displa
   .menu { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
   .menu a, .menu button { padding: 9px 2px; font-size: 0.85rem; text-align: center; white-space: nowrap; }
   .menu .mode-open .wide-only { display: none; }
+  .top .menu .mode-open .narrow-only { display: inline; }
 }
 /* In the side panel, only the move list gives up room when it's short of it (the top lines kept
    shrinking under their own rows and spilling over the list) */
@@ -540,12 +541,21 @@ body.no-game #v-game .play, body.no-game #v-game .panel > :not(#status) { displa
 
 /* The menu in the header bar, between the name of the site and yours; on narrow screens a row of its
    own under them. The game sits in the middle of the room left below, when there's more than it needs. */
-body:not(.hex-page) .top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
-body:not(.hex-page) .top .top-right { justify-self: end; grid-column: 3; }   /* (column 3 even on home, where the menu is hidden) */
+body .top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
+body .top .top-right { justify-self: end; grid-column: 3; }   /* (column 3 even on home, where the menu is hidden) */
 .top .menu { padding: 0; }
 #v-game.layout { align-content: safe center; padding-top: 8px; }
 @media (max-width: 860px) {
-  body:not(.hex-page) .top { grid-template-columns: 1fr auto; row-gap: 10px; }
-  body:not(.hex-page) .top .top-right { grid-column: 2; }
-  body:not(.hex-page) .top .menu { grid-column: 1 / -1; grid-row: 2; }
+  body .top { grid-template-columns: 1fr auto; row-gap: 10px; }
+  body .top .top-right { grid-column: 2; }
+  body .top .menu { grid-column: 1 / -1; grid-row: 2; }
 }
+
+/* One page for every mode (Nov 29): the square board or the hex board, whichever the mode uses */
+#board[hidden], #hexboard[hidden] { display: none !important; }
+#v-new [hidden], .panel [hidden] { display: none !important; }
+#v-game .hexboard { width: calc(min(calc(100vw - 32px), calc((100vh - 205px) * 19 / 21.2), 720px) - var(--bar)); }
+@media (max-width: 760px) {
+  #v-game .hexboard { width: calc(min(calc(100vw - 32px), 680px) - var(--bar)); }
+}
+.menu .mode-open .narrow-only { display: none; }

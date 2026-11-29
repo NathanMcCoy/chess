@@ -652,8 +652,7 @@ async function screenshot(page, path) {
   try { await page.screenshot({ path }); await page.waitForTimeout(100); } finally { page.shooting = false; }
 }
 
-// --- Hexagonal chess (/hex) -------------------------------------------------------------------------
-const HEX_SAVE = 'chess.hex.v1';
+// --- Hexagonal chess (/hex): the same page, in its other mode ------------------------------------
 const hexLen = f => hex.geometry.cells.filter(c => c.file === f).length;
 // A hex position from { cell: piece }, as in tests/hex.test.mjs
 const hexPosition = (pieces, turn = 'w') => [...hex.geometry.files].map(f => {
@@ -694,18 +693,55 @@ async function hexTap(page, name, touch) {
 }
 const hexMove = async (page, from, to, touch) => { await hexTap(page, from, touch); await hexTap(page, to, touch); };
 const hexMoves = page => page.locator('#moves button').allInnerTexts();
-async function hexSeed(page, start, extra = {}) {
-  await page.evaluate(([k, v]) => localStorage.setItem(k, JSON.stringify(v)), [HEX_SAVE, { variant: 'hex', start, moves: [], ...extra }]);
-  await page.reload();
-  await page.locator('.hex-pieces piece').first().waitFor();
-}
+const hexPieces = page => page.locator('#hexboard .hex-pieces piece');
 
-// The game review on the hex page, with the bot as the analyst, on a hex "Fool's Mate": White's
+// A hex game made straight on the server (two players on one device, or against the bot), from a
+// chosen position if given (the test server allows that; the site never does), with some moves
+// played, its seat kept in this browser as the page would keep it. Then opened.
+async function hexGame(page, { against = 'local', color = 'w', level = 1, start = null, moves = [], evalBar = false } = {}) {
+  if (!page.url().startsWith('http')) await page.goto('/hex#new');   // storage needs the site open
+  const id = await page.evaluate(async ({ against, color, level, start, moves, evalBar }) => {
+    const post = async (path, body) => {
+      const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'chess' }, body: JSON.stringify(body) });
+      const data = await r.json();
+      if (!r.ok) throw new Error(`${path}: ${data.error}`);
+      return data;
+    };
+    const g = await post('/api/games', { variant: 'hex', against, color, level, evalBar, start, name: localStorage.getItem('chess.name.v1') || 'Tester' });
+    for (const move of moves) await post(`/api/games/${g.id}/move`, { seat: g.seat, move });
+    const seats = JSON.parse(localStorage.getItem('chess.seats.v1') || '{}');
+    seats[g.id] = { seat: g.seat, color: g.color };
+    localStorage.setItem('chess.seats.v1', JSON.stringify(seats));
+    return g.id;
+  }, { against, color, level, start, moves, evalBar });
+  await page.goto(`/hex?g=${id}`);
+  await hexPieces(page).first().waitFor();
+  return id;
+}
+// Starting a hex game from the New game page (the page is in hex mode already)
+async function hexNewGame(page, { against = 'local', side = 'w', level, evalBar, tc } = {}) {
+  await page.locator('#menu a[data-view=new]:visible, .tile.primary:visible').first().click();
+  const f = page.locator('#new-form');
+  await f.waitFor();
+  await f.locator(`input[name=against][value=${against}]`).check({ force: true });
+  if (against !== 'local') await f.locator(`input[name=side][value=${side}]`).check({ force: true });
+  if (level) await f.locator('#level').evaluate((el, v) => { el.value = String(v); el.dispatchEvent(new Event('input', { bubbles: true })); }, level);
+  if (evalBar !== undefined && against !== 'person') await f.locator('#ng-eval').setChecked(evalBar);
+  if (tc) await f.locator(`input[name=tc][value="${tc}"]`).check({ force: true });
+  await f.locator('#ng-start').click();
+  await page.waitForURL(/\/hex\?g=/);
+  await hexPieces(page).first().waitFor();
+  return new URL(page.url()).searchParams.get('g');
+}
+const plies = (page, n, why) => page.waitForFunction(n => document.querySelectorAll('#moves button').length === n, n, { timeout: 15000 })
+  .catch(() => { throw new Error(`waiting for ${n} moves (${why})`); });
+const cardText = async p => `${await p.locator('#go-title').innerText()} | ${await p.locator('#go-reason').innerText()} | ${await p.locator('#go-score').innerText()}`;
+
+// The game review in hex mode, with the bot as the analyst, on a hex "Fool's Mate": White's
 // 1. Kf1?? lets Black mate with Qxh1# (found by searching small positions; White had 22 safe moves)
+const FOOL = hexPosition({ g1: 'K', f11: 'k', a3: 'q', e2: 'R', e1: 'P', h1: 'P', f2: 'P' });
 async function hexReview(rv, who) {
-  await rv.goto('/hex');
-  await rv.locator('.hex-pieces piece').first().waitFor();
-  await hexSeed(rv, hexPosition({ g1: 'K', f11: 'k', a3: 'q', e2: 'R', e1: 'P', h1: 'P', f2: 'P' }), { moves: ['g1f1', 'a3h1'] });
+  const id = await hexGame(rv, { start: FOOL, moves: ['g1f1', 'a3h1'] });
   await rv.locator('#gameover:not([hidden])').getByRole('button', { name: 'Review this game' }).click();
   check(who, await rv.locator('#review').isVisible() && await rv.locator('#evalbar').isVisible() && await rv.locator('.actions').isHidden(),
     'hex: Review this game opens the review, with the evaluation bar');
@@ -725,25 +761,33 @@ async function hexReview(rv, who) {
   const verdict = (await rv.locator('#rv-verdict').innerText()).replace(/\s+/g, ' ');
   check(who, /^White’s Kf1\?\? was a blunder\. Best was \S+\. Evaluation −M1\.$/.test(verdict), 'hex: it says what Kf1 was, what was best and that it allows mate', JSON.stringify(verdict));
   // The arrow is for whatever the review found best (not a fixed move: several are equally good)
-  const best = await rv.evaluate(k => JSON.parse(localStorage.getItem(k)).review.positions[0].best, HEX_SAVE);
+  const best = await rv.evaluate(id => JSON.parse(localStorage.getItem('chess.reviews.v1'))[id].positions[0].best, id);
   const arrow = await rv.locator('[data-shape^="arrow"]').evaluateAll(s => s.map(e => e.dataset.shape));
   const [, bestFrom, bestTo] = (best || '').match(/^([a-l]\d{1,2})([a-l]\d{1,2})[qrbn]?$/) || [];
   check(who, !!bestFrom && JSON.stringify(arrow) === JSON.stringify([`arrow ${bestFrom} ${bestTo} green`]),
     `hex: and draws an arrow for the best move (${best})`, JSON.stringify(arrow));
   // Top lines after Kf1: Black's mate first
-  const lines = () => rv.locator('#rv-lines .rv-line').evaluateAll(ls => ls.map(l => ({ score: l.querySelector('.rv-score').textContent, moves: l.querySelector('.rv-pv').textContent })));
-  await rv.waitForFunction(() => /depth \d+$/.test(document.querySelector('#rv-lines .rv-lines-head')?.textContent || ''), null, { timeout: 15000 });
+  const lines = () => rv.locator('#rv-lines .rv-line').evaluateAll(ls => ls.map(l => ({ score: l.querySelector('.rv-score').textContent, moves: l.querySelector('.rv-pv').textContent.trim() })));
+  const linesIn = () => rv.waitForFunction(() => /depth \d+$/.test(document.querySelector('#rv-lines .rv-lines-head')?.textContent || ''), null, { timeout: 15000 });
+  await linesIn();
   const afterKf1 = await lines();
   check(who, afterKf1.length === 3 && afterKf1[0].score === '−M1' && afterKf1[0].moves === '1… Qxh1#', 'hex: the top line after Kf1 is Black’s mate in one, among three', JSON.stringify(afterKf1));
   // Straight back to the start: the lines must be for the start, never left over from after Kf1
   await rv.locator('#first').click();
-  await rv.waitForFunction(() => /depth \d+$/.test(document.querySelector('#rv-lines .rv-lines-head')?.textContent || ''), null, { timeout: 15000 });
+  await linesIn();
   const atStart = await lines();
-  const firstNames = new Set(hex.legal(hexPosition({ g1: 'K', f11: 'k', a3: 'q', e2: 'R', e1: 'P', h1: 'P', f2: 'P' }))
-    .map(m => hex.replay(hexPosition({ g1: 'K', f11: 'k', a3: 'q', e2: 'R', e1: 'P', h1: 'P', f2: 'P' }), [m]).names[0]));
+  const firstNames = new Set(hex.legal(FOOL).map(m => hex.replay(FOOL, [m]).names[0]));
   const firsts = atStart.map(l => l.moves.replace(/^1\.\s+/, '').split(' ')[0]);
   check(who, atStart.length === 3 && firsts.every(m => firstNames.has(m)) && !firsts.includes('Kf1'),
     'hex: at the start, three lines, each a legal first move, and none of them Kf1', JSON.stringify(atStart));
+  // Trying a line of your own, as in square chess: a move on the board starts it, and the bot judges it
+  const mine = hex.legal(FOOL).find(m => m !== 'g1f1');
+  await hexMove(rv, mine.slice(0, 2), mine.slice(2, 4), false);
+  await rv.locator('#rv-explore:not([hidden])').waitFor({ timeout: 3000 });
+  const mineName = hex.replay(FOOL, [mine]).names[0];
+  check(who, (await rv.locator('#rv-explore-moves').innerText()).trim() === `1. ${mineName}` && /your own/.test(await status(rv)), 'hex: moving a piece in the review starts a line of your own',
+    `${await rv.locator('#rv-explore-moves').innerText()} (played ${mineName})`);
+  await rv.locator('#rv-back').click();
   await rv.locator('#last').click();
   const last = (await rv.locator('#rv-verdict').innerText()).replace(/\s+/g, ' ');
   check(who, last === 'Black’s Qxh1# was the best move. Checkmate.', 'hex: Qxh1# is described as the best move, and checkmate', JSON.stringify(last));
@@ -755,7 +799,8 @@ async function hexReview(rv, who) {
   const wide = await rv.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   check(who, wide <= 0, 'hex: the bar fits beside the board without widening the page', `${wide}px over`);
   // Saved: a reload keeps the analysis
-  await rv.reload();   // the result card stays put away (the hex page saves that)
+  await rv.reload();
+  await rv.locator('#gameover:not([hidden])').getByRole('button', { name: 'View the board' }).click();
   await rv.locator('#review-game').click();
   check(who, await rv.locator('#rv-progress').isHidden() && (await rv.locator('#moves button[data-rating]').count()) === 2, 'hex: a reload keeps the analysis');
   await rv.locator('#rv-exit').click();
@@ -771,9 +816,11 @@ async function hexReview(rv, who) {
   // With its analysis already saved (as after a reload), so the progress bar is gone: while it
   // shows, the list is at its smallest already and the panel scrolls instead (the squeeze needs a
   // finished analysis). The scores are made up: only the layout is being checked here.
+  const longId = await hexGame(rv, { moves });
   const states = hex.replay(hex.start(), moves).states;
   const saved = { key: `${hex.start()}|${moves.join(' ')}`, positions: states.map((s, i) => ({ score: { cp: (i % 7) * 10 }, best: null, turn: hex.turn(s), legal: hex.legal(s).length })) };
-  await hexSeed(rv, hex.start(), { moves, review: saved });
+  await rv.evaluate(([id, r]) => { const all = JSON.parse(localStorage.getItem('chess.reviews.v1') || '{}'); all[id] = r; localStorage.setItem('chess.reviews.v1', JSON.stringify(all)); }, [longId, saved]);
+  await rv.reload();
   await rv.locator('#gameover:not([hidden])').getByRole('button', { name: 'Review this game' }).click();
   check(who, await rv.locator('#rv-progress').isHidden(), 'hex: a saved analysis is used as it is, with nothing left to analyse');
   const inView = () => rv.evaluate(() => {
@@ -783,8 +830,6 @@ async function hexReview(rv, who) {
     return a.top >= b.top - 1 && a.bottom <= b.bottom + 1 ? '' : `${Math.round(a.top - b.top)}..${Math.round(a.bottom - b.bottom)} px from the list's edges`;
   });
   const scrolls = await rv.locator('#moves').evaluate(l => l.scrollHeight > l.clientHeight);
-  // Checked once the top lines are in: their box grows when they arrive, squeezing the list
-  const linesIn = () => rv.waitForFunction(() => /depth \d+$/.test(document.querySelector('#rv-lines .rv-lines-head')?.textContent || ''), null, { timeout: 15000 });
   // Stepping forward puts the current move at the list's bottom edge, where the squeeze hides it
   for (let i = 0; i < 30; i++) await rv.keyboard.press('ArrowRight');
   await linesIn();
@@ -797,7 +842,7 @@ async function hexReview(rv, who) {
   await rv.close();
 }
 
-// Arrows and circles drawn with the mouse, as on the chess page (chessground): the right button
+// Arrows and circles drawn with the mouse, as on the square board (chessground): the right button
 async function hexArrows(page, who) {
   const shapes = () => page.locator('[data-shape]').evaluateAll(s => s.map(e => e.dataset.shape));
   const rightDrag = async (from, to, keys = []) => {
@@ -843,14 +888,36 @@ async function hexArrows(page, who) {
 }
 
 async function hexFlow(page, who, { touch, mouse, freshPage }) {
+  // /hex is the same page as square chess, in hexagonal chess's mode: its home, the four places
   await page.goto('/hex');
-  await page.locator('.hex-pieces piece').first().waitFor();
-  check(who, (await page.locator('#hexboard polygon[data-cell]').count()) === 91, 'the hex board has 91 cells');
+  await page.locator('#v-home:not([hidden])').waitFor();
+  const tiles = await page.locator('#v-home .tile').allInnerTexts();
+  check(who, (await page.locator('#home-title').innerText()) === 'Hexagonal chess' && tiles.length === 4 && /^New game/.test(tiles[0]) && (await page.title()) === 'Hexagonal chess · pacificfish',
+    'hex: /hex is the new page, in hexagonal chess’s mode, with the four places', `${await page.locator('#home-title').innerText()} | ${await page.title()}`);
+  check(who, (await page.locator('#v-home .tile.primary').getAttribute('href')) === '/hex#new', 'and its links stay in hexagonal chess', await page.locator('#v-home .tile.primary').getAttribute('href'));
+  const icons = await iconProblems(page);
+  check(who, !icons, 'the site’s icon loads here too', icons);
+
+  // New game: the same choices as square chess, with the site's bot, and two players on one device
+  await page.locator('.tile.primary').click();
+  await page.locator('#v-new:not([hidden])').waitFor();
+  const against = await page.locator('#ng-against label').allInnerTexts();
+  check(who, JSON.stringify(against) === '["A person","The bot","Two players here"]' && (await page.locator('#ng-title').innerText()) === 'New game of hexagonal chess',
+    'New game offers a person, the bot, or two players here', JSON.stringify(against));
+  await page.locator('input[name=against][value=bot]').check({ force: true });
+  const levels = await page.locator('#level').evaluate(l => `${l.min}-${l.max}`);
+  check(who, levels === '1-3' && /^How long the bot thinks/.test(await page.locator('#ng-level-label').innerText()) && await page.locator('#ng-eval').isVisible(),
+    'the bot has three levels, and the evaluation bar switch', `${levels} ${await page.locator('#ng-level-label').innerText()}`);
+  await page.locator('input[name=against][value=local]').check({ force: true });
+  check(who, await page.locator('#ng-side').isHidden() && await page.locator('#ng-person').isHidden() && await page.locator('#ng-local').isVisible(), 'two players here needs no side or clock');
+  await page.locator('#ng-start').click();
+  await page.waitForURL(/\/hex\?g=/);
+  await hexPieces(page).first().waitFor();
+
+  check(who, (await page.locator('#hexboard polygon[data-cell]').count()) === 91 && await page.locator('#board').isHidden(), 'the hex board has 91 cells (and the square board is put away)');
   // The test browsers can't double-tap to zoom, so this checks the setting that stops it on phones
   const zoom = await page.evaluate(() => [getComputedStyle(document.documentElement).touchAction, getComputedStyle(document.getElementById('hexboard')).touchAction]);
   check(who, zoom[0] === 'manipulation' && zoom[1] === 'none', 'no double-tap zoom on the page, nor on the board', zoom.join(', '));
-  const icons = await iconProblems(page);
-  check(who, !icons, 'the site’s icon loads here too', icons);
   // iPhones zoomed anyway: the board must cancel each touch's end, which is what stops it there
   if (touch) {
     await page.evaluate(() => document.addEventListener('touchend', e => { window.touchEndCancelled = e.defaultPrevented; }, { once: true }));
@@ -858,7 +925,7 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
     const cancelled = await page.evaluate(() => window.touchEndCancelled);
     check(who, cancelled === true, 'a tap on the board cancels the touch’s end, so iPhones don’t zoom', String(cancelled));
   }
-  check(who, (await page.locator('.hex-pieces piece').count()) === 36, 'and 36 pieces');
+  check(who, (await hexPieces(page).count()) === 36, 'and 36 pieces');
   check(who, (await status(page)) === 'White to move.', 'White moves first', await status(page));
   const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   check(who, over <= 0, 'nothing is wider than the screen', `${over}px over`);
@@ -872,12 +939,14 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   }).length);
   check(who, hits === 91, 'every cell is where it’s drawn', `${hits} of 91`);
 
-  // Tapping a piece shows where it can go; a second tap moves it
+  // Tapping a piece shows where it can go; a second tap moves it. Both sides move on one device.
   await hexTap(page, 'f5', touch);
   check(who, JSON.stringify(await page.locator('[data-dest]').evaluateAll(d => d.map(e => e.dataset.dest))) === '["f6"]', 'the f5 pawn can only go to f6 (f7 is taken)');
   await hexTap(page, 'f6', touch);
+  await plies(page, 1, 'f6');
   await hexMove(page, 'e7', 'e6', touch);
-  check(who, JSON.stringify(await hexMoves(page)) === '["f6","e6"]', 'moves are played and named', JSON.stringify(await hexMoves(page)));
+  await plies(page, 2, 'e6');
+  check(who, JSON.stringify(await hexMoves(page)) === '["f6","e6"]', 'moves are played and named, both sides on one device', JSON.stringify(await hexMoves(page)));
   if (!touch) await hexArrows(page, who);
   check(who, (await page.evaluate(() => scrollY)) === 0, 'playing a move doesn’t scroll the page', `${await page.evaluate(() => scrollY)}px`);
   // In a long game the list scrolls itself to the latest move, and the page still doesn't move
@@ -889,12 +958,10 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
       moves.push(hex.legal(r.states.at(-1))[0]);
     }
     const lp = await freshPage();
-    await lp.goto('/hex');
-    await lp.evaluate(m => localStorage.setItem('chess.hex.v1', JSON.stringify({ variant: 'hex', start: m.start, moves: m.moves })), { start: hex.start(), moves });
-    await lp.reload();
-    await lp.locator('#moves button.current').waitFor();
+    await hexGame(lp, { moves });
+    await lp.locator('#moves button.current').waitFor().catch(() => {});
     const seen = await lp.evaluate(() => {
-      const c = document.querySelector('#moves button.current').getBoundingClientRect(), l = document.querySelector('#moves').getBoundingClientRect();
+      const c = (document.querySelector('#moves button.current') || document.querySelector('#moves li:last-child button:last-child')).getBoundingClientRect(), l = document.querySelector('#moves').getBoundingClientRect();
       return { inList: c.top >= l.top - 1 && c.bottom <= l.bottom + 1, scrollY };
     });
     check(who, moves.length > 20 && seen.inList && seen.scrollY === 0, 'in a long game the list shows the latest move, without scrolling the page', `${moves.length} moves, ${JSON.stringify(seen)}`);
@@ -915,18 +982,20 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
     await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
     await page.mouse.move(to.x, to.y, { steps: 4 });
     await page.mouse.up();
-    await page.waitForTimeout(50);
+    await plies(page, 3, 'the drag');
     check(who, (await hexMoves(page)).length === 3 && (await hexMoves(page))[2].startsWith('N'), 'a piece can be dragged', JSON.stringify(await hexMoves(page)));
     await page.locator('#undo').click();
+    await plies(page, 2, 'taking the drag back');
   }
 
   await page.reload();
-  await page.locator('.hex-pieces piece').first().waitFor();
-  check(who, JSON.stringify(await hexMoves(page)) === '["f6","e6"]', 'a reload keeps the game');
+  await plies(page, 2, 'the reload');
+  check(who, JSON.stringify(await hexMoves(page)) === '["f6","e6"]', 'a reload keeps the game (it’s on the server)');
   await page.locator('#undo').click();
-  check(who, JSON.stringify(await hexMoves(page)) === '["f6"]' && (await status(page)) === 'Black to move.', 'Take back takes back one move');
+  await plies(page, 1, 'Take back');
+  check(who, JSON.stringify(await hexMoves(page)) === '["f6"]' && (await status(page)) === 'Black to move.', 'Take back takes back one move', await status(page));
   await page.locator('#first').click();
-  check(who, (await page.locator('.hex-pieces piece[data-cell="f5"]').count()) === 1 && /Looking at the start/.test(await status(page)), 'the first-move button shows the start');
+  check(who, (await page.locator('#hexboard .hex-pieces piece[data-cell="f5"]').count()) === 1 && /Looking at/.test(await status(page)), 'the first-move button shows the start');
   await hexTap(page, 'e7', touch);
   check(who, (await page.locator('[data-dest]').count()) === 0, 'and nothing moves while looking back');
   await page.locator('#last').click();
@@ -939,49 +1008,51 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   await page.locator('#auto-turn').check();
   check(who, (await page.locator('#bottom-player .name').innerText()) === 'Black', 'with "turn the board", whoever is to move is at the bottom');
   await hexMove(page, 'e7', 'e6', touch);
+  await plies(page, 2, 'e6 again');
   check(who, (await page.locator('#bottom-player .name').innerText()) === 'White', 'and it turns after each move');
   await page.locator('#auto-turn').uncheck();   // White stays at the bottom for what follows
 
   // Promotion: four pieces to choose from, and the pawn becomes the one chosen
-  await hexSeed(page, hexPosition({ f10: 'P', b1: 'K', k7: 'k' }));
+  await hexGame(page, { start: hexPosition({ f10: 'P', b1: 'K', k7: 'k' }) });
   await hexMove(page, 'f10', 'f11', touch);
   await page.locator('#promotion[open]').waitFor();
   check(who, (await page.locator('#promotion piece.white').count()) === 4, 'promoting offers four white pieces');
   await page.locator('#promotion button[data-piece="n"]').click();
-  check(who, JSON.stringify(await hexMoves(page)) === '["f11=N"]' && (await page.locator('.hex-pieces piece[data-cell="f11"].knight').count()) === 1, 'and the pawn becomes a knight');
+  await plies(page, 1, 'the promotion');
+  check(who, JSON.stringify(await hexMoves(page)) === '["f11=N"]' && (await page.locator('#hexboard .hex-pieces piece[data-cell="f11"].knight').count()) === 1, 'and the pawn becomes a knight');
 
   // Checkmate, and the result card
-  await hexSeed(page, hexPosition({ a6: 'k', a1: 'K', b4: 'Q' }));
+  await hexGame(page, { start: hexPosition({ a6: 'k', a1: 'K', b4: 'Q' }) });
   await hexMove(page, 'b4', 'c6', touch);
   await page.locator('#gameover:not([hidden])').waitFor();
-  check(who, (await page.locator('#go-title').innerText()) === 'White wins' && (await page.locator('#go-score').innerText()) === '1–0', 'checkmate ends the game: White wins, 1–0',
-    `${await page.locator('#go-title').innerText()} ${await page.locator('#go-score').innerText()}`);
+  check(who, (await page.locator('#go-title').innerText()) === 'White wins' && (await page.locator('#go-score').innerText()) === '1-0', 'checkmate ends the game: White wins, 1-0', await cardText(page));
   check(who, (await page.locator('[data-mark="check a6"]').count()) === 1, 'with the mated king lit');
   await page.locator('#go-close').click();
   check(who, await page.locator('#gameover').isHidden(), 'View the board puts the card away');
 
   // Stalemate scores ¾ to the side giving it
-  await hexSeed(page, hexPosition({ a6: 'k', a2: 'K', d7: 'Q' }));
+  await hexGame(page, { start: hexPosition({ a6: 'k', a2: 'K', d7: 'Q' }) });
   await hexMove(page, 'a2', 'b4', touch);
   await page.locator('#gameover:not([hidden])').waitFor();
-  check(who, (await page.locator('#go-title').innerText()) === 'White scores ¾' && (await page.locator('#go-score').innerText()) === '¾–¼', 'stalemate: White scores ¾–¼',
-    `${await page.locator('#go-title').innerText()} ${await page.locator('#go-score').innerText()}`);
+  check(who, (await page.locator('#go-title').innerText()) === 'White scores ¾' && (await page.locator('#go-score').innerText()) === '¾–¼', 'stalemate: White scores ¾–¼', await cardText(page));
+  check(who, (await page.locator('#moves li.result').innerText()) === '¾–¼', 'and the move list ends with it', await page.locator('#moves li.result').innerText());
 
-  // New game, from the card: no question, as the game is over
-  await page.locator('#go-new').click();
-  check(who, (await page.locator('.hex-pieces piece').count()) === 36 && (await hexMoves(page)).length === 0 && (await status(page)) === 'New game started. White to move.',
-    'New game sets the pieces up again, and says so', await status(page));
+  // Play again: a new game on one device, at once
+  await page.locator('#go-again').click();
+  await page.waitForFunction(() => document.querySelectorAll('#hexboard .hex-pieces piece').length === 36 && !document.querySelector('#moves button'));
+  check(who, (await status(page)) === 'White to move.' && /\/hex\?g=/.test(page.url()), 'Play again starts a new game on this device', await status(page));
+  // Call off: a game on one device can be called off at any point, and isn't kept
   await hexMove(page, 'f5', 'f6', touch);
-  check(who, (await status(page)) === 'Black to move.', 'the first move clears that message', await status(page));
-  await page.locator('#undo').click();
-  // During a game it asks first, in the page's own box
-  await hexMove(page, 'f5', 'f6', touch);
-  await page.locator('#new-game').click();
+  await plies(page, 1, 'a move to call off');
+  await page.locator('#ob-abort').click();
   await page.locator('#confirm[open]').waitFor();
   await page.locator('#confirm button[value="no"]').click();
-  check(who, (await hexMoves(page)).length === 1, 'and Cancel keeps the game going');
+  check(who, (await hexMoves(page)).length === 1 && !(await page.locator('#gameover').isVisible()), 'Call off asks first, and Cancel keeps the game going');
+  // Done with this page: home, so its game's live stream closes (WebKit allows only a few open
+  // connections to one server across all of a browser's pages, and the tests below open many)
+  await page.goto('/hex');
 
-  // The chess page's Change game mode: hexagonal chess, with its board, opens the hex page
+  // The chess page's Change game mode: hexagonal chess, with its board, turns the page into hex mode
   const np = await freshPage();
   await np.goto('/');
   await np.locator('#v-home .mode-open').click();
@@ -990,194 +1061,178 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   check(who, (await hexMode.locator('.thumb-hex piece').count()) === 36, 'Change game mode shows hexagonal chess with a small board of its own');
   await hexMode.click();
   await np.waitForURL(u => new URL(u).pathname === '/hex');
-  await np.locator('.hex-pieces piece').first().waitFor();
-  check(who, (await np.locator('.hex-pieces piece').count()) === 36, 'and choosing it opens the hex page');
+  await np.locator('#v-home:not([hidden])').waitFor();
+  check(who, (await np.locator('#home-title').innerText()) === 'Hexagonal chess' && (await np.locator('#mode-now').innerText()) === 'Now: Hexagonal chess',
+    'and choosing it turns the page into hexagonal chess, at its home', await np.locator('#home-title').innerText());
+  await np.locator('#v-home .mode-open').click();
+  await np.locator('#mode-box[open] button.mode[data-mode=chess]').click();
+  await np.waitForURL(u => new URL(u).pathname === '/');
+  check(who, (await np.locator('#home-title').innerText()) === 'Chess', 'and back to chess the same way');
   await np.close();
 
-  // Against the site's bot. On the live site too: it thinks in the browser, and nothing is stored.
+  // Against the site's bot. On the live site too: it thinks in the browser (the game is kept, as
+  // Stockfish games are)
   {
     const bp = await freshPage();
+    const me = await nameOf(bp);
     await bp.goto('/hex');
-    await bp.locator('.hex-pieces piece').first().waitFor();
-    await bp.locator('#play-bot').click();
-    const bd = bp.locator('#bot-dialog[open]');
-    await bd.waitFor();
-    await bd.locator('input[name=bot-side][value=b]').check();
-    await bd.locator('input[name=bot-level][value="1"]').check();
-    await bd.locator('#bot-eval').check();
-    await bd.getByRole('button', { name: 'Start' }).click();
-    const plies = n => bp.waitForFunction(n => document.querySelectorAll('#moves button').length === n, n, { timeout: 15000 });
-    await plies(1);
-    // The evaluation bar, asked for in the Play the bot box: the bot judges the position on the board
+    await hexNewGame(bp, { against: 'bot', side: 'b', level: 1, evalBar: true });
+    await plies(bp, 1, 'the bot opening as White');
+    // The evaluation bar, asked for in New game: the bot judges the position on the board
     await bp.waitForFunction(() => document.querySelector('#evalbar .score').textContent !== '', null, { timeout: 15000 }).catch(() => {});
-    const hexBar = await bp.evaluate(() => [!document.getElementById('evalbar').hidden, document.body.classList.contains('eval-on'), document.querySelector('#evalbar .score').textContent, document.getElementById('eval-on').checked]);
-    check(who, hexBar[0] && hexBar[1] && /^(\d+\.\d|M\d+)$/.test(hexBar[2]) && hexBar[3], 'with Play the bot’s box ticked, the evaluation bar shows while playing, with a score', JSON.stringify(hexBar));
+    const hexBar = await bp.evaluate(() => [!document.getElementById('evalbar').hidden, document.body.classList.contains('eval-on'), document.querySelector('#evalbar .score').textContent]);
+    check(who, hexBar[0] && hexBar[1] && /^(\d+\.\d|M\d+)$/.test(hexBar[2]), 'with the switch on in New game, the evaluation bar shows while playing, with a score', JSON.stringify(hexBar));
     const [c5, c7] = [await hexCell(bp, 'f5'), await hexCell(bp, 'f7')];
     const names = async () => `${await bp.locator('#bottom-player .name').innerText()} / ${await bp.locator('#top-player .name').innerText()}`;
-    check(who, (await status(bp)) === 'Your move.' && (await names()) === 'You / The bot (Quick)' && c7.y > c5.y,
+    await waitStatus(bp, /^Your move\.$/, 'the bot’s first move');
+    check(who, (await names()) === `${me} (you) / The bot · Quick` && c7.y > c5.y,
       'playing the bot as Black: it moves first, with you at the bottom', `${await status(bp)} | ${await names()}`);
     const engine = await bp.evaluate(() => document.body.dataset.botEngine);
     check(who, engine === 'wasm', 'the bot thinks with the WebAssembly engine', engine);
     const judge = await bp.evaluate(() => document.body.dataset.botJudge);
     check(who, judge === 'net', 'the bot judges by the neural network', judge);
     // A move of yours (the first legal one, whatever the bot played), and its reply
-    const saved = await bp.evaluate(k => JSON.parse(localStorage.getItem(k)), HEX_SAVE);
-    const [, from, to] = hex.legal(hex.replay(saved.start, saved.moves).states.at(-1))[0].match(/^([a-l]\d{1,2})([a-l]\d{1,2})/);
+    const id = new URL(bp.url()).searchParams.get('g');
+    const sofar = await bp.evaluate(async id => (await (await fetch(`/api/games/${id}`)).json()), id);
+    const [, from, to] = hex.legal(hex.replay(sofar.start, sofar.moves).states.at(-1))[0].match(/^([a-l]\d{1,2})([a-l]\d{1,2})/);
     await hexMove(bp, from, to, touch);
-    await plies(3);
-    check(who, (await status(bp)) === 'Your move.', 'your move, then the bot answers', await status(bp));
+    await plies(bp, 3, 'the bot’s reply');
+    await waitStatus(bp, /^Your move\.$/, 'after the bot’s reply');
+    check(who, true, 'your move, then the bot answers');
     await bp.locator('#undo').click();
+    await plies(bp, 1, 'Take back');
     check(who, (await hexMoves(bp)).length === 1 && (await status(bp)) === 'Your move.', 'Take back takes back your move and its reply', JSON.stringify(await hexMoves(bp)));
     await bp.reload();
-    await bp.locator('.hex-pieces piece').first().waitFor();
-    check(who, (await hexMoves(bp)).length === 1 && (await names()) === 'You / The bot (Quick)', 'a reload keeps the game against the bot', await names());
+    await plies(bp, 1, 'the reload');
+    check(who, (await names()) === `${me} (you) / The bot · Quick`, 'a reload keeps the game against the bot', await names());
+    // Live games lists it under Being played, with a hex picture
+    const watch = await freshPage();
+    await watch.goto('/hex#live');
+    const lc = watch.locator(`#games-live-grid .game-card[data-id="${id}"]`);
+    await lc.waitFor();
+    const lct = (await lc.innerText()).replace(/\s+/g, ' ').trim();
+    check(who, lct === `The bot (Quick) ${me} Hexagonal · vs The bot · 1 move, Black to move` && await lc.locator('.thumb-hex piece').count() === 36,
+      'Live games lists a game against the bot, with a hex picture', lct);
+    await watch.close();
+    // Coming back home offers to resume it
+    await bp.goto('/hex');
+    const rb = bp.locator('#resume-box[open]');
+    await rb.waitFor();
+    check(who, /Against the bot \(Quick\)/.test(await rb.innerText()) && /Hexagonal/.test(await rb.innerText()), 'going home offers to resume it', (await rb.innerText()).replace(/\s+/g, ' '));
+    await rb.getByRole('button', { name: 'Resume' }).first().click();
+    await plies(bp, 1, 'resumed');
     // With a mate in one, it plays it
-    await hexSeed(bp, hexPosition({ a6: 'k', a1: 'K', b4: 'Q' }), { vsBot: { side: 'b', level: 1 }, orientation: 'b' });
+    await hexGame(bp, { against: 'bot', color: 'b', start: hexPosition({ a6: 'k', a1: 'K', b4: 'Q' }) });
     await bp.locator('#gameover:not([hidden])').waitFor({ timeout: 15000 });
-    check(who, (await bp.locator('#go-title').innerText()) === 'The bot wins' && (await bp.locator('#go-reason').innerText()) === 'Checkmate.',
-      'the bot plays mate in one', `${await bp.locator('#go-title').innerText()} ${await bp.locator('#go-reason').innerText()}`);
-    // Back to two players
-    await bp.locator('#go-close').click();
-    await bp.locator('#bot-off').click();
-    check(who, (await names()) === 'Black / White' && await bp.locator('#bot-row').isHidden(), 'Two players instead goes back to two players', await names());
-    // Two players on one device: the row below the board turns the bar on and off
-    const barShown = () => bp.evaluate(() => !document.getElementById('evalbar').hidden);
-    const before = await barShown();
-    await bp.locator('#eval-on').check();
-    const on = await barShown();
-    await bp.locator('#eval-on').uncheck();
-    check(who, !before && on && !(await barShown()), 'with two players, the row below the board turns the evaluation bar on and off', `${before} ${on} ${await barShown()}`);
+    check(who, (await cardText(bp)) === 'The bot wins | By checkmate. Quick, 1 move. | 1-0', 'the bot plays mate in one', await cardText(bp));
     await bp.close();
 
     // Without the WebAssembly engine (blocked here), the bot still plays, with bot.js
     const nw = await freshPage();
     await nw.route('**/hex-engine.wasm', r => r.fulfill({ status: 404, body: 'gone' }));
-    await nw.goto('/hex');
-    await nw.locator('.hex-pieces piece').first().waitFor();
-    await nw.locator('#play-bot').click();
-    const nd2 = nw.locator('#bot-dialog[open]');
-    await nd2.waitFor();
-    await nd2.locator('input[name=bot-side][value=b]').check();
-    await nd2.locator('input[name=bot-level][value="1"]').check();
-    await nd2.getByRole('button', { name: 'Start' }).click();
-    await nw.waitForFunction(() => document.querySelectorAll('#moves button').length === 1, null, { timeout: 15000 });
+    await hexGame(nw, { against: 'bot', color: 'b' });
+    await plies(nw, 1, 'bot.js opening');
+    await waitStatus(nw, /^Your move\.$/, 'bot.js’s move');
     const fallback = await nw.evaluate(() => document.body.dataset.botEngine);
-    check(who, fallback === 'js' && (await status(nw)) === 'Your move.', 'without the WebAssembly engine, the bot plays with bot.js', `${fallback} | ${await status(nw)}`);
+    check(who, fallback === 'js', 'without the WebAssembly engine, the bot plays with bot.js', fallback);
     await nw.close();
 
     // Without the network file (blocked here), the WebAssembly engine judges by the weights
     const nn = await freshPage();
     await nn.route('**/hex-net.bin', r => r.fulfill({ status: 404, body: 'gone' }));
-    await nn.goto('/hex');
-    await nn.locator('.hex-pieces piece').first().waitFor();
-    await nn.locator('#play-bot').click();
-    const nd3 = nn.locator('#bot-dialog[open]');
-    await nd3.waitFor();
-    await nd3.locator('input[name=bot-side][value=b]').check();
-    await nd3.locator('input[name=bot-level][value="1"]').check();
-    await nd3.getByRole('button', { name: 'Start' }).click();
-    await nn.waitForFunction(() => document.querySelectorAll('#moves button').length === 1, null, { timeout: 15000 });
+    await hexGame(nn, { against: 'bot', color: 'b' });
+    await plies(nn, 1, 'the weights opening');
+    await waitStatus(nn, /^Your move\.$/, 'the weights’ move');
     const noNet = await nn.evaluate(() => `${document.body.dataset.botEngine} ${document.body.dataset.botJudge}`);
-    check(who, noNet === 'wasm weights' && (await status(nn)) === 'Your move.', 'without the network file, the bot plays judging by the weights', `${noNet} | ${await status(nn)}`);
+    check(who, noNet === 'wasm weights', 'without the network file, the bot plays judging by the weights', noNet);
     await nn.close();
 
     await hexReview(await freshPage(), who);
   }
 
-  // Against a person: made from the hex page's Play a friend, joined by its link, watched from View
-  // games, resigned. Not on the live site, where it would leave real games behind.
+  // Against a person: made from New game in hex mode, found in Live games, joined by its link,
+  // watched, resigned. Not on the live site, where it would leave real games behind.
   if (remote) return check(who, true, 'hex against a person skipped on the live site');
   const host = await freshPage();
+  const hostName = await nameOf(host);
   await host.goto('/hex');
-  await host.locator('.hex-pieces piece').first().waitFor();
-  await host.locator('#play-friend').click();
-  const fd = host.locator('#friend-dialog[open]');
-  await fd.waitFor();
-  check(who, await fd.locator('input[name=fr-variant][value=hex]').isChecked(), 'on the hex page, Play a friend starts on hexagonal chess');
-  await fd.locator('[data-preset="5+3"]').click();
-  await fd.locator('input[name=fr-side][value=w]').check();
-  await fd.getByRole('button', { name: 'Make the link' }).click();
-  await host.waitForURL(/\/hex\?g=/);
+  const id = await hexNewGame(host, { against: 'person', side: 'w', tc: '5+3' });
   await host.locator('#ob-link-row:not([hidden])').waitFor();
   const link = await host.locator('#ob-link').inputValue();
-  const id = new URL(link).searchParams.get('g');
   const clocks = async p => [await p.locator('#bottom-player .clock').innerText(), await p.locator('#top-player .clock').innerText()];
-  check(who, /\/hex\?g=[\w-]{12}$/.test(link) && /^Waiting for an opponent/.test(await status(host)), 'it makes a hex game, on the hex page', link);
+  check(who, /\/hex\?g=[\w-]{12}$/.test(link) && /^Waiting for an opponent/.test(await status(host)), 'it makes a hex game, with a /hex link', link);
   check(who, JSON.stringify(await clocks(host)) === '["5:00","5:00"]', 'with both clocks', JSON.stringify(await clocks(host)));
-  const maker = await host.evaluate(() => localStorage.getItem('chess.name.v1'));
 
-  // Live games, on the hex page, lists it as hexagonal chess, by its maker's name
+  // Live games lists it as hexagonal chess, by its maker's name
   const viewer = await freshPage();
-  await viewer.goto('/hex');
-  await viewer.locator('.hex-pieces piece').first().waitFor();
-  await viewer.locator('#live-games').click();
-  const open = viewer.locator(`#lobby[open] #lobby-open li[data-id="${id}"]`);
+  await viewer.goto('/hex#live');
+  const open = viewer.locator(`#live-open [data-id="${id}"]`);
   await open.waitFor();
-  check(who, (await open.innerText()).replace(/\s+/g, ' ').trim() === `${maker} Hexagonal · You’d play Black · 5+3 each Play`, 'Live games says it’s hexagonal chess', (await open.innerText()).replace(/\s+/g, ' '));
-  await viewer.locator('#lobby-close').click();
+  check(who, (await open.innerText()).replace(/\s+/g, ' ').trim() === `${hostName} Hexagonal · You’d play Black · 5+3 each Play`, 'Live games says it’s hexagonal chess', (await open.innerText()).replace(/\s+/g, ' '));
 
-  // The link as the chess page would give it: it goes to the hex page, with the invitation
+  // The link as square chess would give it: the page turns to hex mode, with the invitation
   const guest = await freshPage();
+  const guestName = await nameOf(guest);
   await guest.goto(`/?g=${id}`);
   const invite = guest.locator('#confirm[open]');
   await invite.waitFor();
-  check(who, new URL(guest.url()).pathname === '/hex' && /play Black in hexagonal chess \(5\+3 each\)/.test(await invite.locator('#confirm-text').innerText()),
-    'a hex link opened on the chess page goes to the hex page, and invites', `${guest.url()} ${await invite.locator('#confirm-text').innerText()}`);
+  check(who, new URL(guest.url()).pathname === '/hex' && (await invite.locator('#confirm-text').innerText()) === `${hostName} invites you to play Black in hexagonal chess (5+3 each). Play?`,
+    'a hex link opened as chess turns into hex mode, and invites', `${guest.url()} ${await invite.locator('#confirm-text').innerText()}`);
   await invite.getByRole('button', { name: 'Play' }).click();
-  await guest.waitForFunction(() => document.querySelector('#status').textContent === 'Your opponent’s move.');
+  await waitStatus(guest, new RegExp(`^${hostName}’s move\\.$`), 'the guest joining');
   const [g5, g7] = [await hexCell(guest, 'f5'), await hexCell(guest, 'f7')];
-  check(who, g7.y > g5.y && (await guest.locator('#bottom-player .name').innerText()) === 'You', 'the guest plays Black, with Black at the bottom');
-  await host.waitForFunction(() => document.querySelector('#status').textContent === 'Your move.');
+  check(who, g7.y > g5.y && (await guest.locator('#bottom-player .name').innerText()) === `${guestName} (you)`, 'the guest plays Black, with Black at the bottom');
+  await waitStatus(host, /^Your move\.$/, 'the host seeing the guest arrive');
 
   // Moves cross over, live, and only on your own turn
   await hexMove(host, 'f5', 'f6', touch);
-  await guest.waitForFunction(() => document.querySelectorAll('#moves button').length === 1);
+  await plies(guest, 1, 'f6 reaching the guest');
   check(who, JSON.stringify(await hexMoves(guest)) === '["f6"]' && (await status(guest)) === 'Your move.', 'the move reaches the other player');
   check(who, await guest.locator('#bottom-player .clock.running').count() === 1, 'and their clock is the one running');
   await hexTap(host, 'e4', touch);
   check(who, (await host.locator('[data-dest]').count()) === 0, 'nobody can move on the other’s turn');
   await hexMove(guest, 'e7', 'e6', touch);
-  await host.waitForFunction(() => document.querySelectorAll('#moves button').length === 2);
-  check(who, (await status(host)) === 'Your move.', 'and back');
+  await plies(host, 2, 'e6 reaching the host');
+  await waitStatus(host, /^Your move\.$/, 'back to the host');
 
-  // Watched from the chess page's Live games: its picture is a hex board, and it opens on the hex page
+  // Watched from square chess's Live games: its picture is a hex board, and it opens in hex mode
   await viewer.goto('/#live');
   const live = viewer.locator(`#games-live-grid .game-card[data-id="${id}"]`);
   await live.waitFor();
+  await viewer.waitForFunction(id => /White to move/.test(document.querySelector(`#games-live-grid .game-card[data-id="${id}"]`)?.textContent || ''), id, { timeout: 20000 }).catch(() => {});
   const lt = (await live.innerText()).replace(/\s+/g, ' ').trim();
-  check(who, lt.endsWith('Hexagonal · 5+3 each · 1 move, White to move') && await live.locator('.thumb-hex piece').count() === 36, 'Live games lists it as being played, with a hex picture', lt);
+  check(who, lt === `${hostName} ${guestName} Hexagonal · 5+3 each · 1 move, White to move` && await live.locator('.thumb-hex piece').count() === 36, 'Live games lists it as being played, with a hex picture', lt);
   await live.click();
   await viewer.waitForURL(/\/hex\?g=/);
-  await viewer.waitForFunction(() => document.querySelectorAll('#moves button').length === 2);
-  check(who, (await status(viewer)) === 'White to move.' && await viewer.locator('#ob-resign').isHidden(), 'and can be watched, with nothing to play');
-  // Games between people have no evaluation bar, for the players or anyone watching
-  const bars = await Promise.all([host, guest, viewer].map(p => p.evaluate(() => `${!document.getElementById('evalbar').hidden}/${document.getElementById('eval-row').hidden}`)));
-  check(who, bars.join(' ') === 'false/true false/true false/true', 'no evaluation bar in a game between people', bars.join(' '));
+  await plies(viewer, 2, 'the watcher opening it');
+  check(who, (await status(viewer)) === `${hostName} (White) to move.` && await viewer.locator('#resign').isHidden() && await viewer.locator('#watch-box').isVisible(),
+    'and can be watched, with nothing to play and the watching switches', await status(viewer));
+  // Games between people have no evaluation bar for the players
+  const bars = await Promise.all([host, guest].map(p => p.evaluate(() => !document.getElementById('evalbar').hidden)));
+  check(who, bars.join(' ') === 'false false', 'no evaluation bar for the players of a game between people', bars.join(' '));
+  // The watcher can ask the bot for its best lines
+  await viewer.locator('#watch-lines').check();
+  await viewer.waitForFunction(() => document.querySelectorAll('#rv-lines .rv-line').length === 3, null, { timeout: 15000 }).catch(() => {});
+  check(who, (await viewer.locator('#rv-lines .rv-line').count()) === 3, 'a watcher’s Best lines are the hex bot’s', String(await viewer.locator('#rv-lines .rv-line').count()));
+  await viewer.locator('#watch-lines').uncheck();
 
   // Black resigns: everyone sees it
-  await guest.locator('#ob-resign').click();
+  await guest.locator('#resign').click();
   await guest.locator('#confirm[open]').waitFor();
   await guest.locator('#confirm-yes').click();
   for (const p of [host, guest, viewer]) await p.locator('#gameover:not([hidden])').waitFor();
-  const card = async p => `${await p.locator('#go-title').innerText()} | ${await p.locator('#go-reason').innerText()} | ${await p.locator('#go-score').innerText()}`;
-  check(who, (await card(host)) === 'You win! | Your opponent resigned. | 1–0', 'the winner is told', await card(host));
-  check(who, (await card(guest)) === 'Your opponent wins | You resigned. | 1–0', 'so is the one who resigned', await card(guest));
-  check(who, (await card(viewer)) === 'White wins | Black resigned. | 1–0', 'and the watcher', await card(viewer));
-  check(who, (await status(host)) === 'You win! Your opponent resigned.', 'the status line says it without a stray full stop', await status(host));
+  check(who, (await cardText(host)) === 'You win! | By resignation. 5+3 each, 1 move. | 1-0', 'the winner is told', await cardText(host));
+  check(who, (await cardText(guest)) === `${hostName} wins | By resignation. 5+3 each, 1 move. | 1-0`, 'so is the one who resigned', await cardText(guest));
+  check(who, (await cardText(viewer)) === `${hostName} wins | By resignation. 5+3 each, 1 move. | 1-0`, 'and the watcher', await cardText(viewer));
+  check(who, (await status(host)) === `${guestName} resigned. You win!`, 'the status line says it', await status(host));
 
   // On the result card, the players' New game is Rematch…; a watcher's is still New game
   const labels = await Promise.all([host, guest, viewer].map(p => p.locator('#go-new').innerText()));
   check(who, labels.join(' | ') === 'Rematch… | Rematch… | New game', 'the players get Rematch… on the result card, a watcher New game', labels.join(' | '));
-
-  // A watcher's New game leaves the game for a new one on this device
+  // A watcher's New game goes to New game, still in hexagonal chess
   await viewer.locator('#go-new').click();
-  await viewer.locator('#online-box').waitFor({ state: 'hidden' });
-  check(who, new URL(viewer.url()).pathname === '/hex' && !new URL(viewer.url()).search && (await hexMoves(viewer)).length === 0 && (await status(viewer)) === 'New game started. White to move.'
-    && await viewer.locator('#bottom-player .clock').isHidden(), 'New game on the result card leaves the game, for a new one here', `${viewer.url()} ${await status(viewer)}`);
-  // Then New game, on that empty board: it must still show it did something (it changed nothing
-  // on screen, so it seemed not to work: found by the user on Nov 7)
-  await viewer.locator('#new-game').click();
-  check(who, (await status(viewer)) === 'New game started. White to move.', 'New game on an empty board still says it started one', await status(viewer));
+  await viewer.locator('#v-new:not([hidden])').waitFor();
+  check(who, new URL(viewer.url()).pathname === '/hex' && new URL(viewer.url()).hash === '#new', 'New game on the result card goes to New game, in hex mode', viewer.url());
 
   // A rematch, offered by the guest (Black): the box comes filled in from the last game (hex, they'd
   // play White, 5+3), and they change it to square chess at 3+2
@@ -1193,21 +1248,21 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   const onChess = u => new URL(u).pathname === '/' && new URL(u).searchParams.has('g');
   await guest.waitForURL(onChess);
   await guest.waitForFunction(() => /accept the rematch/.test(document.getElementById('status').textContent));
-  check(who, (await status(guest)) === `Waiting for ${maker} to accept the rematch.` && await guest.locator('#ob-link-row').isHidden(),
-    'whoever offers waits in the new game, here square chess on its own page, with no link to send', `${await status(guest)} ${guest.url()}`);
+  check(who, (await status(guest)) === `Waiting for ${hostName} to accept the rematch.` && await guest.locator('#ob-link-row').isHidden() && await guest.locator('#board').isVisible(),
+    'whoever offers waits in the new game, here square chess (the page turned back to chess), with no link to send', `${await status(guest)} ${guest.url()}`);
 
   // The winner, still on the finished hex game, sees the offer at once, and accepts it from the card
   await host.waitForFunction(() => /offers a rematch/.test(document.getElementById('status').textContent));
-  check(who, (await status(host)) === 'You win! Your opponent resigned. Your opponent offers a rematch: Chess, you’d play Black, 3+2 each.'
+  check(who, (await status(host)) === `${guestName} resigned. You win! ${guestName} offers a rematch: Chess, you’d play Black, 3+2 each.`
     && (await host.locator('#go-new').innerText()) === 'Accept rematch' && await host.locator('#go-decline').isVisible() && await host.locator('#ob-rematch-accept').isVisible(),
     'the other player sees the offer, with Accept and Decline', await status(host));
-  const guestName = await guest.evaluate(() => localStorage.getItem('chess.name.v1'));
   await host.locator('#go-new').click();
   await host.waitForURL(onChess);
   await host.waitForFunction(() => /move\.$/.test(document.getElementById('status').textContent));
   await guest.waitForFunction(() => document.getElementById('status').textContent === 'Your move.');
   check(who, new URL(host.url()).searchParams.get('g') === new URL(guest.url()).searchParams.get('g') && (await status(host)) === `${guestName}’s move.`
-    && (await host.locator('#bottom-player .clock').innerText()) === '3:00', 'accepting takes both into the same new game: chess, the host Black, 3+2', `${await status(host)} ${host.url()}`);
+    && (await host.locator('#bottom-player .clock').innerText()) === '3:00' && await host.locator('#board cg-board piece').count() === 32,
+    'accepting takes both into the same new game: chess, the host Black, 3+2', `${await status(host)} ${host.url()}`);
 
   // Declined: the guest calls that one off before a move, the host offers again from it, and the
   // guest declines from the card
@@ -1249,6 +1304,12 @@ async function watchedPage(context) {
   return { page, errors };
 }
 
+// Each test browser is its own visitor to the server, as people are, by the address Cloudflare would
+// pass on (the server limits new games per visitor; every browser here comes from 127.0.0.1). Only
+// on the test server here: the live site gets the real address from Cloudflare.
+let visitors = 0;
+const visitor = () => (remote ? {} : { extraHTTPHeaders: { 'CF-Connecting-IP': `10.9.${Math.floor(++visitors / 250)}.${visitors % 250}` } });
+
 // Square chess and hexagonal chess side by side, each in its own browser context (own saved games)
 async function onDevice(name) {
   const { engine, device, mouse } = DEVICES[name];
@@ -1259,7 +1320,7 @@ async function onDevice(name) {
   const named = async (context, name = `${name0} ${++n}`) => { await context.addInitScript(v => { try { if (!localStorage.getItem('chess.name.v1')) localStorage.setItem('chess.name.v1', v); } catch { /* about:blank */ } }, name); return context; };
   const name0 = name.slice(0, 7);
   const run = async (who, test, { fresh = false, ...options } = {}) => {
-    const context = await browser.newContext({ ...device, baseURL: BASE, ...options });
+    const context = await browser.newContext({ ...device, baseURL: BASE, ...visitor(), ...options });
     if (!fresh) await named(context);
     const { page, errors } = await watchedPage(context);
     try {
@@ -1271,7 +1332,7 @@ async function onDevice(name) {
       await screenshot(page, `${SHOTS}${who.replace(/\W+/g, '-')}-failed.png`).catch(() => {});
     }
   };
-  const freshPage = async () => (await named(await browser.newContext({ ...device, baseURL: BASE, acceptDownloads: true }))).newPage();
+  const freshPage = async () => (await named(await browser.newContext({ ...device, baseURL: BASE, acceptDownloads: true, ...visitor() }))).newPage();
   await Promise.all([
     run(name, (page, who) => flow(page, who, { touch: !!device.hasTouch, mouse, freshPage }), { acceptDownloads: true, fresh: true }),
     run(`${name} hex`, (page, who) => hexFlow(page, who, { touch: !!device.hasTouch, mouse, freshPage })),
@@ -1286,7 +1347,7 @@ const started = Date.now();
 const remote = process.env.SITE_URL || (process.argv.includes('--live') ? 'https://chess.pacificfish.ca' : null);
 // Games need a data folder: a throwaway one, removed at the end
 const dataDir = remote ? null : mkdtempSync(join(tmpdir(), 'chess-browser-'));
-const server = remote ? null : await start({ port: 0, host: '127.0.0.1', dataDir });
+const server = remote ? null : await start({ port: 0, host: '127.0.0.1', dataDir, startFrom: true });
 const BASE = remote ? remote.replace(/\/$/, '') : `http://127.0.0.1:${server.address().port}`;
 console.log(`Testing ${BASE}`);
 // ONLY_DEVICES=iPhone (or "Android,Desktop") runs just those: CI gives each device its own machine
