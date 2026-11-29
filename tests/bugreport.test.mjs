@@ -9,7 +9,8 @@ import { chromium, webkit } from 'playwright';
 import { start } from '../server/server.mjs';
 
 const ENDPOINT = 'https://bugs.pacificfish.ca/api/bugs';
-const PAGES = [['/', 'chess', '#v-home .tile'], ['/hex', 'hex', '.hex-pieces piece']];
+// /hex is the same page in hexagonal chess's mode, so its reports are the chess app's too (the page's address says which)
+const PAGES = [['/', 'chess', '#v-home .tile'], ['/hex', 'chess', '#v-home .tile']];
 let server, base;
 before(async () => { server = await start({ port: 0, host: '127.0.0.1' }); base = `http://127.0.0.1:${server.address().port}`; });
 after(() => server.close());

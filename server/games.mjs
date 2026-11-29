@@ -4,8 +4,12 @@
 // of which the database has only a hash. Players are known by the display name they chose (any
 // name, not unique: there are no accounts).
 //
-// Against Stockfish: Stockfish runs in the player's browser, which sends its moves too (the seat
-// key plays both sides). There's no clock, and the player may take moves back.
+// Against the bot (Stockfish for chess, the site's own bot for hexagonal chess): it runs in the
+// player's browser, which sends its moves too (the seat key plays both sides). There's no clock,
+// and the player may take moves back.
+//
+// Two players on one device (local): one seat plays both sides, taking turns at the same screen. No
+// clock; the last move may be taken back, and the side to move may resign.
 //
 // Clocks (games between people, when they have one): each side has its own time control (base and
 // increment). A side's clock runs only on its turn, and no clock runs before White's first move.
@@ -35,6 +39,8 @@ export const KEEP = { finished: 90 * DAY, idle: DAY, live: 30 * MINUTE, waiting:
 // Time controls, per side: 30 seconds to 3 hours, plus 0 to 3 minutes a move
 const LIMITS = { minMinutes: 0.5, maxMinutes: 180, maxIncrement: 180 };
 export const NAME = { min: 3, max: 16 };
+// Each variant's bot: its name and how many levels it has (Stockfish's 1 to 10; the hex bot's 1 to 3)
+export const BOTS = { chess: { name: 'Stockfish', levels: 10 }, hex: { name: 'The bot', levels: 3 } };
 
 // A display name: 3 to 16 characters (letters of any language, numbers, spaces, punctuation), with
 // spaces at the ends dropped and runs of them made one. Anyone may use any name.
@@ -62,7 +68,8 @@ function checkTimes(times) {
   return out;
 }
 
-export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {}) {
+// startFrom: games may be made from a given position (the browser tests only; never on the site)
+export function makeGames(db, { now = () => Date.now(), changed = () => {}, startFrom = false } = {}) {
   const timers = new Map();   // game id -> the timer that ends it when the running clock reaches 0
 
   const load = id => {
@@ -75,6 +82,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
   const turnOf = g => rules(g).turn(position(g).states.at(-1));
   const timed = g => g.w_base > 0;
   const seated = (g, c) => !!g[`${c}_seat`] || g.bot === c;
+  const botName = g => BOTS[g.variant]?.name || 'The bot';
 
   // Time left for a side right now: its stored time, less the running turn if it's its turn
   function left(g, c, t = now()) {
@@ -129,7 +137,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
   }
 
   const players = g => Object.fromEntries(COLOURS.map(c => [c, g.bot === c
-    ? { name: 'Stockfish', bot: true, level: g.level, joined: true }
+    ? { name: botName(g), bot: true, level: g.level, joined: true }
     : { name: g[`${c}_name`], bot: false, joined: !!g[`${c}_seat`] }]));
   const times = g => (timed(g) ? Object.fromEntries(COLOURS.map(c => [c, { base: g[`${c}_base`], inc: g[`${c}_inc`] }])) : null);
 
@@ -140,7 +148,8 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
     return {
       id: g.id, variant: g.variant, start: g.start, moves: g.moves, status: g.status, result: g.result,
       bot: g.bot, level: g.level,
-      evalBar: !!g.eval_bar,   // a Stockfish game: its player chose to see the evaluation bar
+      local: !!g.local,        // two players on one device
+      evalBar: !!g.eval_bar,   // a game against the bot (or on one device): its player chose to see the evaluation bar
       drawOffer: g.draw_offer, turn,
       players: players(g),
       times: times(g),   // null: no clock
@@ -158,7 +167,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
   function card(g) {
     const played = position(g);
     return {
-      id: g.id, variant: g.variant, status: g.status, result: g.result, players: players(g), times: times(g),
+      id: g.id, variant: g.variant, status: g.status, result: g.result, players: players(g), times: times(g), local: !!g.local,
       moves: g.moves.length, turn: rules(g).turn(played.states.at(-1)), position: played.states.at(-1),
       created: g.created, ended: g.ended, active: g.active,
     };
@@ -202,7 +211,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
         (status = 'over' AND ended < ?)
         OR (status = 'aborted' AND updated < ?)
         OR (status = 'waiting' AND created < ?)
-        OR (status = 'playing' AND active < ? AND (bot IS NOT NULL OR w_base = 0 OR turn_started IS NULL))
+        OR (status = 'playing' AND active < ? AND (bot IS NOT NULL OR local = 1 OR w_base = 0 OR turn_started IS NULL))
       RETURNING id`).all(t - KEEP.finished, t - KEEP.aborted, t - KEEP.waiting, t - KEEP.idle);
     for (const { id } of gone) { clearTimeout(timers.get(id)); timers.delete(id); }
     return gone.length;
@@ -217,7 +226,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
   }
 
   // Too idle to carry on (a day with no move and nobody there), though not swept yet
-  const stale = g => g.status === 'playing' && g.active < now() - KEEP.idle && (g.bot || !timed(g) || g.turn_started == null);
+  const stale = g => g.status === 'playing' && g.active < now() - KEEP.idle && (g.bot || g.local || !timed(g) || g.turn_started == null);
 
   function insert(fields) {
     const cols = Object.keys(fields);
@@ -235,27 +244,36 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
     },
 
     // A game between people (against: 'person'): waiting for an opponent, in Live games unless it's a
-    // rematch. Against Stockfish (against: 'bot'): being played at once. times: null for no clock.
-    create({ variant: variantId = 'chess', against = 'person', color = 'random', times: tc = null, level = 3, evalBar = false, name, rematchOf = null, rematchBy = null }) {
+    // rematch. Against the bot (against: 'bot'), or two players on one device (against: 'local'):
+    // being played at once. times: null for no clock. start: see startFrom above.
+    create({ variant: variantId = 'chess', against = 'person', color = 'random', times: tc = null, level = 3, evalBar = false, name, rematchOf = null, rematchBy = null, start = null }) {
       const v = variant(variantId);
       if (!v) throw new GameError(400, 'That isn’t a game this site plays.');
       if (!['w', 'b', 'random'].includes(color)) throw new GameError(400, 'Choose White, Black or random.');
-      if (!['person', 'bot'].includes(against)) throw new GameError(400, 'Play a person or Stockfish.');
-      const bot = against === 'bot';
-      if (bot && v.id !== 'chess') throw new GameError(400, 'Stockfish only plays chess.');
-      const lv = Number(level);
-      if (bot && !(Number.isInteger(lv) && lv >= 1 && lv <= 10)) throw new GameError(400, 'Stockfish’s levels are 1 to 10.');
-      const clock = bot ? null : checkTimes(tc);
+      if (!['person', 'bot', 'local'].includes(against)) throw new GameError(400, 'Play a person, the bot, or two players here.');
+      const bot = against === 'bot', local = against === 'local';
+      const lv = Number(level), most = BOTS[v.id]?.levels;
+      if (bot && !most) throw new GameError(400, 'There’s no bot for this game yet.');
+      if (bot && !(Number.isInteger(lv) && lv >= 1 && lv <= most)) throw new GameError(400, `${BOTS[v.id].name}’s levels are 1 to ${most}.`);
+      const clock = bot || local ? null : checkTimes(tc);
       const you = checkName(name);
-      const side = color === 'random' ? (randomBytes(1)[0] & 1 ? 'w' : 'b') : color;
+      let from = v.start();
+      if (start != null) {
+        if (!startFrom) throw new GameError(400, 'Games start from the usual position.');
+        const r = typeof start === 'string' ? v.replay(start, []) : { error: true };
+        if (r.error || r.result) throw new GameError(400, 'That isn’t a position to play from.');
+        from = start;
+      }
+      const side = local ? 'w' : color === 'random' ? (randomBytes(1)[0] & 1 ? 'w' : 'b') : color;
       const id = randomBytes(9).toString('base64url');   // 12 characters: not guessable
       const seat = randomBytes(24).toString('base64url');
       const t = now();
       const ms = c => (clock ? clock[c] : { base: 0, inc: 0 });
       insert({
-        id, variant: v.id, start: v.start(), status: bot ? 'playing' : 'waiting',
+        id, variant: v.id, start: from, status: bot || local ? 'playing' : 'waiting',
         [`${side}_seat`]: hash(seat), [`${side}_name`]: you,
-        bot: bot ? other(side) : null, level: bot ? lv : null, eval_bar: bot && evalBar ? 1 : 0,
+        ...(local && { b_seat: hash(seat), b_name: you, local: 1 }),
+        bot: bot ? other(side) : null, level: bot ? lv : null, eval_bar: (bot || local) && evalBar ? 1 : 0,
         w_base: ms('w').base, w_inc: ms('w').inc, b_base: ms('b').base, b_inc: ms('b').inc, w_left: ms('w').base, b_left: ms('b').base,
         created: t, updated: t, active: t, rematch_of: rematchOf, rematch_by: rematchBy,
       });
@@ -285,7 +303,8 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
       const g = load(id);
       const c = seatOf(g, seat);
       if (!c) throw new GameError(403, 'You’re not playing in this game.');
-      if (g.bot) throw new GameError(409, 'Against Stockfish, just start a new game.');
+      if (g.bot) throw new GameError(409, `Against ${botName(g) === 'The bot' ? 'the bot' : botName(g)}, just start a new game.`);
+      if (g.local) throw new GameError(409, 'On one device, just start a new game.');
       if (!['over', 'aborted'].includes(g.status)) throw new GameError(409, 'A rematch can be offered once the game is over.');
       if (!COLOURS.every(s => seated(g, s))) throw new GameError(409, 'Nobody else joined this game: there’s no one to offer a rematch to.');
       if (g.rematch) {
@@ -310,15 +329,15 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
       return view(r, null);
     },
 
-    // A move by the player whose turn it is; in a game against Stockfish, the player's browser sends
-    // Stockfish's moves too
+    // A move by the player whose turn it is; in a game against the bot, the player's browser sends
+    // the bot's moves too, and on one device the seat plays both sides
     move(id, seat, move) {
       const g = load(id);
       const c = mustPlay(g, seat);
       if (stale(g)) throw new GameError(410, 'That game was left for over a day, so it has ended.');
       if (flag(id)) throw new GameError(409, 'Your time ran out.');
       const turn = turnOf(g);
-      if (turn !== c && g.bot !== turn) throw new GameError(409, 'It’s not your turn.');
+      if (turn !== c && g.bot !== turn && !g.local) throw new GameError(409, 'It’s not your turn.');
       const played = rules(g).replay(g.start, [...g.moves, move]);
       if (played.error) throw new GameError(400, 'That isn’t a legal move.');
       const t = now();
@@ -333,11 +352,16 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
       return view(g, c);
     },
 
-    // Against Stockfish: back to before the player's last move
+    // Against the bot: back to before the player's last move. On one device: the last move.
     undo(id, seat) {
       const g = load(id);
       const c = mustPlay(g, seat);
-      if (!g.bot) throw new GameError(409, 'Moves can only be taken back against Stockfish.');
+      if (g.local) {
+        if (!g.moves.length) throw new GameError(409, 'There’s no move to take back.');
+        save(g, { moves: g.moves.slice(0, -1), active: now() });
+        return view(g, c);
+      }
+      if (!g.bot) throw new GameError(409, 'Moves can only be taken back against the bot.');
       const { states } = position(g);
       let n = g.moves.length;
       while (n > 0) { n--; if (rules(g).turn(states[n]) === c) break; }
@@ -346,9 +370,11 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
       return view(g, c);
     },
 
+    // On one device, the side to move resigns
     resign(id, seat) {
       const g = load(id);
-      const c = mustPlay(g, seat);
+      let c = mustPlay(g, seat);
+      if (g.local) c = turnOf(g);
       if (flag(id)) return view(load(id), c);
       const fields = { status: 'over', result: { winner: other(c), reason: 'resign' }, draw_offer: null, active: now() };
       if (g.turn_started != null) fields[`${turnOf(g)}_left`] = left(g, turnOf(g));   // the clock stops where it was
@@ -360,7 +386,11 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
     offerDraw(id, seat) {
       const g = load(id);
       const c = mustPlay(g, seat);
-      if (g.bot) throw new GameError(409, 'Stockfish doesn’t take draw offers.');
+      if (g.bot) throw new GameError(409, `${botName(g)} doesn’t take draw offers.`);
+      if (g.local) {   // both players are here: agreed at once
+        save(g, { status: 'over', result: { winner: null, reason: 'agreement' }, draw_offer: null, active: now() });
+        return view(g, c);
+      }
       if (g.draw_offer === other(c)) {
         const fields = { status: 'over', result: { winner: null, reason: 'agreement' }, draw_offer: null };
         if (g.turn_started != null) fields[`${turnOf(g)}_left`] = left(g, turnOf(g));
@@ -377,12 +407,12 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
     },
 
     // Calling it off: a game nobody has joined, one where both sides haven't moved yet, or (leaving
-    // it) a game against Stockfish at any point. It isn't kept.
+    // it) a game against the bot or on one device at any point. It isn't kept.
     abort(id, seat) {
       const g = load(id);
       const c = seatOf(g, seat);
       if (!c) throw new GameError(403, 'You’re not playing in this game.');
-      if (!(g.status === 'waiting' || (g.status === 'playing' && (g.bot || g.moves.length < 2)))) {
+      if (!(g.status === 'waiting' || (g.status === 'playing' && (g.bot || g.local || g.moves.length < 2)))) {
         throw new GameError(409, 'A game can only be called off before both sides have moved.');
       }
       save(g, { status: 'aborted', result: { winner: null, reason: 'aborted' }, turn_started: null, draw_offer: null });

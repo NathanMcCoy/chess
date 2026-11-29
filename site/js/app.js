@@ -1,13 +1,13 @@
-// The chess page: four places to go (New game, Live games, View games, and the game mode), and the
-// game itself. Every game is kept by the server (online.js talks to it), against Stockfish too:
-// Stockfish (engine.js) runs in this browser and its moves are sent like the player's, so anyone can
-// watch, and a closed tab can carry on. chess.js knows the rules, chessground draws the board.
+// The chess page, for every game mode (square chess at /, Gliński's hexagonal chess at /hex): four
+// places to go (New game, Live games, Past games, and the game mode), and the game itself. Every
+// game is kept by the server (online.js talks to it): against a person, against the bot, or two
+// players on one device. The bot (Stockfish for chess, the site's own for hex) runs in this browser
+// and its moves are sent like the player's, so anyone can watch, and a closed tab can carry on.
+// modes.js has each mode's rules, board and bot; this file talks to all of them the same way.
 //
-// Where you are is in the address: / (home), /#new, /#live, /#games, /#games/past, and /?g=<id> for
-// a game (being played, watched, or finished and reviewed).
+// Where you are is in the address: / (home), /#new, /#live, /#past, and /?g=<id> for a game (being
+// played, watched, or finished and reviewed); the same under /hex for hexagonal chess.
 import { Chess } from '../vendor/chess.js';
-import { Chessground } from '../vendor/chessground.js';
-import { Engine, LEVELS } from './engine.js';
 import { RATING, RATINGS, rate, accuracy, whiteChance, evalText } from './review.js';
 import {
   getGame, joinGame, act, follow, clockText, timeText, bothTimes, createGame, gamePath, rematchButtons,
@@ -15,18 +15,17 @@ import {
 } from './online.js';
 import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
-import chessRules from './variants/chess.js';
-import hexRules from './variants/hex.js';
+import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
 
 const $ = id => document.getElementById(id);
-const COLOR = { w: 'white', b: 'black' };
 const COLOR_NAME = { w: 'White', b: 'Black' };
-const SYMBOL = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛' };
-const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+const SYMBOL = { P: '♟', N: '♞', B: '♝', R: '♜', Q: '♛' };
 const MIN_THINK_MS = 350;   // even an instant reply waits this long, so you see your own move land
 const REVIEWS = 'chess.reviews.v1';   // game id -> its analysis, kept in this browser (the newest 30)
 const PREFS = 'chess.prefs.v1';       // the New game choices, and the watching switches
 const otherSide = c => (c === 'w' ? 'b' : 'w');
+const capital = t => t[0].toUpperCase() + t.slice(1);
+const frac = p => ({ 0: '0', 0.25: '¼', 0.5: '½', 0.75: '¾', 1: '1' })[p] ?? String(p);
 const store = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private browsing: forgotten on reload */ } },
@@ -34,68 +33,89 @@ const store = {
 let prefs = store.get(PREFS, {});
 const savePrefs = () => store.set(PREFS, prefs);
 
-// --- The game on screen ------------------------------------------------------------------------
+// --- The mode, and the game on screen ------------------------------------------------------------
+let mode = MODES.chess;     // modes.js: rules, board, bot
+let board = null;           // the mode's board
+let rules = mode.rules;
 let cur = null;             // the game open: { id, you ('w' | 'b' | null: watching), view (the server's), at, stop, problem }
-let game = new Chess();     // its moves, as played so far
-let startFen = game.fen();
+let start = rules.start();  // its starting position
+let moves = [];             // its moves, as played so far
 let view = null;            // how many moves are shown while looking back; null = the latest
-let orientation = 'white';
-let result = null;          // { score, winner, reason, text } once the game is over
-let busy = false;           // Stockfish is thinking of its move
+let orientation = 'w';      // who's at the bottom
+let result = null;          // { score, shown, winner, points, reason, text } once the game is over
+let busy = false;           // the bot is thinking of its move
 let request = 0;            // numbers each request, so an answer that arrives too late is ignored
 let engineError = null;
 let cardClosed = false;     // the result card was closed with "View the board"
 let review = null;          // { key, positions: [{ score, best, turn, legal }] }: the finished game analysed
 let reviewing = false;      // the review is on screen
-let explore = null;         // in the review, a line you're trying: { from: ply, moves: [{ uci, san, fen }], at }
+let explore = null;         // in the review, a line you're trying: { from: ply, moves: [move], at }
 let analysing = 0;          // numbers each analysis run, so leaving the review stops it
-let analyst = null;         // a full-strength Stockfish just for the review, started when first needed
 let reviewError = null;
-let liner = null;           // another for the top lines of the position on the board
 let lineRequest = 0;
-let lineState = { fen: null, lines: [], depth: 0 };
+let lineState = { key: null, lines: [], depth: 0 };
 let notice = null;          // a one-off message for the status line
 let pending = 0;            // your moves sent and not answered yet
 let outbox = Promise.resolve();
 let clockTimer = null, presenceTimer = null;
 
-const engine = new Engine();
-engine.ready.catch(e => { engineError = e.message || String(e); if (cur) render(); });
+// Each mode's engines, made when first needed: the bot you play, the review's, the top lines', the bar's
+const engines = {};
+function engineFor(job) {
+  const all = (engines[mode.id] ||= {});
+  if (!all[job]) {
+    all[job] = mode.engine();
+    if (job === 'player') all[job].ready.catch(e => { engineError = e.message || String(e); if (cur) render(); });
+  }
+  return all[job];
+}
+const stopEngines = (...jobs) => { for (const j of jobs) engines[mode.id]?.[j]?.stop(); };
 
-const board = Chessground($('board'), {
-  orientation,
-  coordinates: true,
-  animation: { enabled: true, duration: 180 },
-  highlight: { lastMove: true, check: true },
-  movable: { free: false, showDests: true, events: { after: (from, to, meta) => onBoardMove(from, to, meta) } },
-  // Premoves: a move made while it's the other side's turn waits (shown in red) and is played the
-  // moment your turn comes, if it's legal then; a tap anywhere else cancels it
-  premovable: { enabled: true, showDests: true, castle: true },
-  draggable: { enabled: true, showGhost: true },
-  drawable: { enabled: true, visible: true, eraseOnClick: true },
-});
-
-const uciOf = m => m.from + m.to + (m.promotion || '');
-const gameKey = () => `${startFen}|${game.history().join(' ')}`;
-const legalMoves = pos => {
-  const dests = new Map();
-  for (const m of pos.moves({ verbose: true })) dests.set(m.from, [...(dests.get(m.from) || []), m.to]);
+// Plays a game through the rules, remembering the last few (render asks again and again)
+const replays = new Map();
+function replay(from, list) {
+  const key = `${from}|${list.join(' ')}`;
+  let r = replays.get(key);
+  if (!r) {
+    r = rules.replay(from, list);
+    if (r.error) r = rules.replay(from, []);   // can't happen: the server checks every move
+    replays.set(key, r);
+    if (replays.size > 40) replays.delete(replays.keys().next().value);
+  }
+  return r;
+}
+const played = () => replay(start, moves);
+const gameKey = () => `${start}|${moves.join(' ')}`;
+const latest = () => played().states.at(-1);
+// Which side played move i (0 is the first)
+const plySide = i => ((i % 2 === 0) === (rules.turn(start) === 'w') ? 'w' : 'b');
+const moveNumber = i => Math.floor((i + (rules.turn(start) === 'b' ? 1 : 0)) / 2) + mode.firstNumber(start);
+function destsOf(state) {
+  const dests = {};
+  for (const m of rules.legal(state)) {
+    const [from, to] = fromTo(m);
+    (dests[from] ||= []).includes(to) || dests[from].push(to);
+  }
   return dests;
-};
-const isBot = () => !!cur?.view.bot;
-const playing = () => !!cur && cur.view.status === 'playing';
-const level = () => cur?.view.level || 3;
+}
 
-// Who a side is: the name they chose ("(you)" after yours), or Stockfish and its level
+const isBot = () => !!cur?.view.bot;
+const isLocal = () => !!cur?.view.local;
+const playing = () => !!cur && cur.view.status === 'playing';
+const level = () => cur?.view.level || mode.defaultLevel;
+const botRef = () => mode.botRef;
+
+// Who a side is: the name they chose ("(you)" after yours), the bot and its level, or on one device just the colour
 function sideName(c, short = false) {
   if (!cur) return COLOR_NAME[c];
   const p = cur.view.players[c];
-  if (p.bot) return short ? 'Stockfish' : `Stockfish · level ${p.level}, ${LEVELS[p.level - 1].name}`;
+  if (p.bot) return short ? mode.botName : `${mode.botName} · ${mode.levelText(p.level)}`;
+  if (isLocal()) return cur.you || short ? COLOR_NAME[c] : `${COLOR_NAME[c]} (${p.name || 'Guest'})`;
   if (!p.joined) return cur.you ? 'Waiting for an opponent…' : `Waiting (${COLOR_NAME[c]})`;
   const name = p.name || 'Guest';
   return c === cur.you && !short ? `${name} (you)` : name;
 }
-const possessive = c => (c === cur?.you ? 'Your' : `${sideName(c, true)}’s`);
+const possessive = c => (c === cur?.you && !isLocal() ? 'Your' : `${sideName(c, true)}’s`);
 // The other player, by name (a rematch not yet accepted: the player it's for)
 const them = () => {
   if (!cur || !cur.you) return 'They';
@@ -105,53 +125,60 @@ const them = () => {
 
 // The position the board shows: the game's, or (in the review) a line you're trying
 function shown() {
-  const moves = game.history({ verbose: true });
-  const ply = view === null ? moves.length : view;
+  const r = played(), n = moves.length;
+  const ply = view === null ? n : view;
   if (explore) {
-    const m = explore.moves[explore.at - 1];
-    const fen = m ? m.fen : ply === 0 ? startFen : moves[ply - 1].after;
-    return { moves, ply, live: false, fen, last: m ? [m.uci.slice(0, 2), m.uci.slice(2, 4)] : null, exploring: true };
+    const line = [...moves.slice(0, explore.from), ...explore.moves.slice(0, explore.at)];
+    const lr = replay(start, line);
+    const state = lr.states.at(-1);
+    return { n, ply, live: false, state, last: explore.at ? fromTo(explore.moves[explore.at - 1]) : null, exploring: true,
+      pos: { start, moves: line, state }, played: lr, over: !rules.legal(state).length || !!lr.result };
   }
-  const last = moves[ply - 1];
-  return { moves, ply, live: ply === moves.length, fen: ply === 0 ? startFen : last.after, last: last ? [last.from, last.to] : null, exploring: false };
+  const state = r.states[ply];
+  return { n, ply, live: ply === n, state, last: ply ? fromTo(moves[ply - 1]) : null, exploring: false,
+    pos: { start, moves: moves.slice(0, ply), state }, played: r, over: !rules.legal(state).length || (ply === n && !!r.result) };
 }
 
 function render() {
   if (!cur) return;
   const s = shown();
-  const pos = s.live ? game : new Chess(s.fen);
-  const mine = cur.you;
-  const yourGame = s.live && !result && !engineError && !!mine && playing() && !reviewing;
-  const yourTurn = yourGame && !busy && game.turn() === mine && pending === 0;
+  const turn = rules.turn(s.state);
+  const mine = isLocal() ? turn : cur.you;   // on one device, whoever's turn it is
+  const yourGame = s.live && !result && !(engineError && isBot()) && !!cur.you && playing() && !reviewing;
+  const yourTurn = yourGame && !busy && turn === mine && pending === 0;
   if (!yourGame) board.cancelPremove();
+  // On one device, if you like, the board turns to whoever's move it is
+  if (isLocal() && prefs.autoTurn && s.live && !reviewing) orientation = turn;
   // In the review, either side's pieces move (trying a line); otherwise only yours, in play
-  const free = reviewing && !pos.isGameOver();
+  const free = reviewing && !s.over;
   board.set({
-    fen: s.fen,
+    state: s.state,
     orientation,
-    turnColor: COLOR[pos.turn()],
-    lastMove: s.last || undefined,
-    check: pos.inCheck(),
-    movable: free
-      ? { color: COLOR[pos.turn()], dests: legalMoves(pos) }
-      : { color: yourGame ? COLOR[mine] : undefined, dests: yourTurn ? legalMoves(pos) : new Map() },
+    last: s.last,
+    check: mode.checkCell(s.state),
+    color: free ? turn : yourGame ? mine : undefined,
+    dests: free || yourTurn ? destsOf(s.state) : {},
   });
-  renderMoves(s.moves, s.ply);
+  renderMoves(s);
   renderStatus(s);
   renderCard(s.live);
-  renderPlayers(pos, s);
+  renderPlayers(s);
   renderReview(s);
   renderWatching(s);
   $('first').disabled = $('prev').disabled = s.ply === 0 && !explore;
   $('next').disabled = $('last').disabled = s.live || (explore && explore.at === explore.moves.length);
   // The buttons under the moves: what makes sense for this game, now
   const over = !!result;
-  $('review-game').hidden = !over || reviewing || !s.moves.length;
-  $('undo').hidden = !(isBot() && mine && playing());
-  $('undo').disabled = !s.moves.some(m => m.color === mine) || pending > 0;
-  $('resign').hidden = !(mine && playing());
-  $('resign').disabled = isBot() ? s.moves.length === 0 : false;
-  $('download').disabled = s.moves.length === 0;
+  const yours = !!cur.you && playing();
+  $('review-game').hidden = !over || reviewing || !moves.length;
+  $('undo').hidden = !((isBot() || isLocal()) && yours);
+  $('undo').disabled = (isLocal() ? !moves.length : !moves.some((_, i) => plySide(i) === cur.you)) || pending > 0;
+  $('resign').hidden = !yours;
+  $('resign').disabled = isBot() || isLocal() ? moves.length === 0 : false;
+  $('download').hidden = !mode.pgn;
+  $('download').disabled = moves.length === 0;
+  $('auto-turn-row').hidden = !(isLocal() && cur.you) || reviewing;
+  $('auto-turn').checked = !!prefs.autoTurn;
   rematch.render();
   renderOnline();
   renderClocks();
@@ -160,28 +187,29 @@ function render() {
   if (yourTurn) board.playPremove();
 }
 
-function renderMoves(moves, ply) {
+function renderMoves(s) {
   const list = $('moves');
   list.replaceChildren();
-  let number = Number(startFen.split(' ')[5]) || 1;
+  const names = played().names;
   let row = null;
   moves.forEach((m, i) => {
-    if (m.color === 'w' || !row) {
+    const side = plySide(i);
+    if (side === 'w' || !row) {
       row = document.createElement('li');
       const no = document.createElement('span');
       no.className = 'no';
-      no.textContent = `${number}.`;
+      no.textContent = `${moveNumber(i)}.`;
       row.append(no);
-      if (m.color === 'b') row.append(document.createElement('span'));   // a game that starts with Black
+      if (side === 'b') row.append(document.createElement('span'));   // a game that starts with Black
       list.append(row);
     }
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = m.san;
+    b.textContent = names[i];
     b.dataset.ply = String(i + 1);
-    if (i + 1 === ply && !explore) b.classList.add('current');
+    if (i + 1 === s.ply && !explore) b.classList.add('current');
     if (explore && i + 1 === explore.from) b.classList.add('branch');
-    const r = ratingOf(i, moves);
+    const r = ratingOf(i);
     if (r) {
       b.dataset.rating = r.rating;
       b.title = RATING[r.rating].label;
@@ -192,21 +220,28 @@ function renderMoves(moves, ply) {
       b.prepend(badge);
     }
     row.append(b);
-    if (m.color === 'b') { number++; row = null; }
+    if (side === 'b') row = null;
   });
   if (result && result.score !== '*') {
     const end = document.createElement('li');
     end.className = 'result';
-    end.textContent = result.score.replace(/1\/2/g, '½');
+    end.textContent = result.shown;
     list.append(end);
   }
-  // Keep the current move visible by scrolling the list itself. (scrollIntoView would scroll the
-  // whole page on a phone, pushing the board off the screen after every move.)
+  keepCurrentInView();
+}
+
+// Keep the current move visible by scrolling the list itself. (scrollIntoView would scroll the
+// whole page on a phone, pushing the board off the screen after every move.)
+// Measured on screen (offsetTop counts from whatever box is positioned, which differs by layout).
+// Also called after the review's top lines arrive: they make their box taller, which squeezes the list.
+function keepCurrentInView() {
+  const list = $('moves');
   const current = list.querySelector('.current');
   if (current) {
-    const top = current.offsetTop - list.offsetTop, bottom = top + current.offsetHeight;
-    if (top < list.scrollTop) list.scrollTop = top;
-    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+    const r = current.getBoundingClientRect(), box = list.getBoundingClientRect();
+    if (r.top < box.top) list.scrollTop -= box.top - r.top;
+    else if (r.bottom > box.bottom) list.scrollTop += r.bottom - box.bottom;
   } else if (view === null) list.scrollTop = list.scrollHeight;
 }
 
@@ -220,75 +255,87 @@ function renderStatus(s) {
 function statusText(s) {
   if (cur.problem) return cur.problem;
   if (notice) return notice;
-  if (engineError && isBot() && cur.you && playing()) return `Stockfish isn’t working: ${engineError}. Reload the page to try again.`;
+  if (engineError && isBot() && cur.you && playing()) return `${mode.botName} isn’t working: ${engineError}. Reload the page to try again.`;
   if (reviewing) return explore ? 'Trying a line of your own. “Back to the game” returns to it.' : result ? result.text : 'Game review';
   if (!s.live) return `Looking at move ${Math.ceil(s.ply / 2) || 'start'}. Press ⏭ to go back to the game.`;
   if (result) { const r = rematch.status(); return r ? `${result.text} ${r}` : result.text; }
-  const v = cur.view, you = cur.you, turn = game.turn();
+  const v = cur.view, you = cur.you, turn = rules.turn(s.state), check = mode.inCheck(s.state);
   if (v.status === 'waiting') {
     if (!you) return 'Waiting for a second player.';
     if (v.rematchOf) return `Waiting for ${them()} to accept the rematch.`;
     return 'Waiting for an opponent: your game is in Live games. You can also send the link below.';
   }
-  if (isBot() && you) return busy || turn !== you ? 'Stockfish is thinking…' : game.inCheck() ? 'Check! Your move.' : 'Your move.';
+  if (isLocal()) return `${COLOR_NAME[turn]} to move${check ? ': in check!' : '.'}`;
+  if (isBot() && you) return busy || turn !== you ? `${mode.botName} is thinking…` : check ? 'Check! Your move.' : 'Your move.';
   if (!you) return `${sideName(turn, true)} (${COLOR_NAME[turn]}) to move.`;
-  let text = turn === you ? (game.inCheck() ? 'Check! Your move.' : 'Your move.') : `${them()}’s move.`;
+  let text = turn === you ? (check ? 'Check! Your move.' : 'Your move.') : `${them()}’s move.`;
   if (v.drawOffer === otherSide(you)) text = `${them()} offers a draw.`;
   else if (v.drawOffer === you) text += ' You’ve offered a draw.';
   return text;
 }
 
-function renderPlayers(pos, s) {
-  // What each side has captured, from the moves themselves (counting what's missing from the
-  // board would also count a pawn that promoted), and who's ahead on material on the board now
+function renderPlayers(s) {
+  // What each side has captured, from the positions either side of each move (counting what's
+  // missing from the board would also count a pawn that promoted), and who's ahead on material now
   const captured = { w: [], b: [] };
-  s.moves.slice(0, s.ply).forEach(m => { if (m.captured) captured[m.color].push(m.captured); });
-  if (s.exploring) explore.moves.slice(0, explore.at).forEach(m => { if (m.captured) captured[m.color].push(m.captured); });
+  const states = s.played.states, upTo = s.exploring ? s.pos.moves.length : s.ply;
+  for (let i = 0; i < upTo; i++) {
+    const mover = plySide(i), count = st => {
+      const n = {};
+      for (const [type, colour] of mode.pieces(st)) if (colour !== mover) n[type] = (n[type] || 0) + 1;
+      return n;
+    };
+    const before = count(states[i]), after = count(states[i + 1]);
+    for (const t of Object.keys(before)) for (let k = after[t] || 0; k < before[t]; k++) captured[mover].push(t);
+  }
   const onBoard = { w: 0, b: 0 };
-  for (const row of pos.board()) for (const sq of row) if (sq && sq.type !== 'k') onBoard[sq.color] += VALUE[sq.type];
+  for (const [type, colour] of mode.pieces(s.state)) onBoard[colour] += VALUE[type] || 0;
   const taken = side => {
     // ︎ asks for the plain-text form of each symbol, not an emoji
     const pieces = captured[side].sort((a, b) => VALUE[a] - VALUE[b]).map(t => SYMBOL[t] + '︎').join('');
     const ahead = onBoard[side] - onBoard[otherSide(side)];
     return pieces + (ahead > 0 ? ` +${ahead}` : '');
   };
-  const bottom = orientation === 'white' ? 'w' : 'b';
-  for (const [id, side] of [['bottom-player', bottom], ['top-player', otherSide(bottom)]]) {
+  const turn = rules.turn(s.state);
+  for (const [id, side] of [['bottom-player', orientation], ['top-player', otherSide(orientation)]]) {
     $(id).querySelector('.name').textContent = sideName(side);
     $(id).querySelector('.taken').textContent = taken(side);
+    $(id).classList.toggle('to-move', s.live && !result && playing() && turn === side);
   }
 }
 
 // --- Playing -----------------------------------------------------------------------------------
 async function onBoardMove(from, to, meta) {
+  if (!cur) return;
   if (reviewing) return tryMove(from, to);
-  const piece = game.get(from);
-  let promotion;
-  if (piece && piece.type === 'p' && (to[1] === '8' || to[1] === '1')) {
-    // A premoved promotion becomes a queen: there's no time to ask
-    promotion = meta?.premove ? 'q' : await choosePromotion(cur.you);
-    if (!promotion) return render();   // changed their mind: put the pawn back
-  }
-  try {
-    game.move({ from, to, promotion });
-  } catch {
-    return render();
-  }
+  const state = latest();
+  const move = await pickMove(state, from, to, meta?.premove);
+  if (!move) return render();
+  moves = [...moves, move];
   view = null;
   notice = null;
   cur.problem = null;
-  send(from + to + (promotion || ''));
+  send(move);
+}
+
+// The legal move from `from` to `to`, asking which piece a pawn becomes (a premoved promotion
+// becomes a queen: there's no time to ask). null: not legal, or the question was put away.
+async function pickMove(state, from, to, premove = false) {
+  const options = rules.legal(state).filter(m => { const ft = fromTo(m); return ft[0] === from && ft[1] === to; });
+  if (options.length <= 1) return options[0] || null;
+  const piece = premove ? 'q' : await choosePromotion(rules.turn(state));
+  return piece && options.includes(from + to + piece) ? from + to + piece : null;
 }
 
 // A move to the server: shown at once, sent in order. If the server refuses one (say the game
 // ended just then), the board goes back to the server's game.
-function send(uci) {
+function send(move) {
   const id = cur.id;
   pending++;
   render();
   outbox = outbox.then(async () => {
     try {
-      const v = await act(id, 'move', { move: uci });
+      const v = await act(id, 'move', { move });
       pending--;
       applyView(v);
     } catch (e) {
@@ -301,10 +348,10 @@ function send(uci) {
   if (isBot()) thinkIfItsTurn();
 }
 
-// Against Stockfish, on its turn: it thinks here, and its move goes to the server like yours
+// Against the bot, on its turn: it thinks here, and its move goes to the server like yours
 function thinkIfItsTurn() {
   if (!cur || !isBot() || !cur.you || !playing() || result || engineError) return;
-  if (game.turn() !== cur.view.bot || busy) return;
+  if (rules.turn(latest()) !== cur.view.bot || busy) return;
   engineMove();
 }
 
@@ -313,34 +360,31 @@ async function engineMove() {
   const id = cur.id;
   busy = true;
   render();
-  const settings = LEVELS[level() - 1];
   const started = Date.now();
-  let uci = null;
-  if (settings.random && Math.random() < settings.random) {
-    const legal = game.moves({ verbose: true });
-    const m = legal[Math.floor(Math.random() * legal.length)];
-    uci = m && uciOf(m);
-  } else {
-    try {
-      uci = await engine.bestMove(game.fen(), settings);
-    } catch (e) {
-      if (mine === request) { engineError = e.message || String(e); busy = false; render(); }
-      return;
-    }
+  const pos = { start, moves: [...moves], state: latest() };
+  let move = null;
+  try {
+    move = await engineFor('player').bestMove(pos, level());
+  } catch (e) {
+    if (mine === request) { engineError = e.message || String(e); busy = false; render(); }
+    return;
   }
   const wait = MIN_THINK_MS - (Date.now() - started);
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
   if (mine !== request || !cur || cur.id !== id) return;   // taken back, or another game opened, while it thought
   busy = false;
-  if (!uci) return render();
-  try { game.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }); } catch { return render(); }
+  if (!move || !rules.legal(latest()).includes(move)) {
+    notice = `${mode.botName} couldn’t move (it chose an impossible move). Take back to try again.`;
+    return render();
+  }
+  moves = [...moves, move];
   view = null;
-  send(uci);
+  send(move);
 }
 
 function stopEngine() {
   request++;
-  if (busy) engine.stop();
+  if (busy) stopEngines('player');
   busy = false;
 }
 
@@ -352,51 +396,47 @@ function applyView(v, force = false) {
   cur.view = v;
   cur.at = performance.now();
   if (v.you) cur.you = v.you;   // the stream's copy says null: it's the same for everyone
-  const have = game.history({ verbose: true }).map(uciOf);
+  const have = moves;
   const ahead = !force && pending > 0 && v.moves.length <= have.length && v.moves.every((m, i) => m === have[i]);
-  if (!ahead && (startFen !== v.start || have.join(' ') !== v.moves.join(' '))) {
-    const g = new Chess(v.start);
-    for (const m of v.moves) g.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] });
-    // A move taken back: Stockfish's thinking about the old position is no longer wanted
+  if (!ahead && (start !== v.start || have.join(' ') !== v.moves.join(' '))) {
+    // A move taken back: the bot's thinking about the old position is no longer wanted
     if (v.moves.length < have.length) stopEngine();
-    game = g;
-    startFen = v.start;
+    moves = [...v.moves];
+    start = v.start;
     if (view !== null && view > v.moves.length) view = null;
   }
-  for (const c of ['w', 'b']) game.setHeader(COLOR_NAME[c], v.players[c].bot ? `Stockfish level ${v.players[c].level}` : v.players[c].name || '?');
-  game.setHeader('Event', v.bot ? 'Game against Stockfish' : 'Casual game');
-  game.setHeader('Site', 'chess.pacificfish.ca');
-  game.setHeader('Date', pgnDate(v.created));
   result = resultOf(v);
-  game.setHeader('Result', result && result.score !== '*' ? result.score : '*');
   if (result && !wasOver) { cardClosed = false; stopEngine(); }
   if (result && !review) review = savedReview();
   render();
   thinkIfItsTurn();
 }
 
-const pgnDate = t => { const d = new Date(t || Date.now()); return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`; };
-
+// How the game ended: score ('1-0', '0-1', '1/2-1/2', or '*' when called off), shown (as on the
+// board: "½–½", Gliński's stalemate "¾–¼"), and a sentence from your side if you're playing
 function resultOf(v) {
-  if (v.status === 'aborted' && v.result?.reason === 'declined') return { score: '*', winner: null, reason: 'aborted', text: `${them()} declined the rematch.` };
-  if (v.status === 'aborted') return { score: '*', winner: null, reason: 'aborted', text: 'The game was called off.' };
+  if (v.status === 'aborted' && v.result?.reason === 'declined') return { score: '*', shown: '', winner: null, reason: 'aborted', text: `${them()} declined the rematch.` };
+  if (v.status === 'aborted') return { score: '*', shown: '', winner: null, reason: 'aborted', text: 'The game was called off.' };
   if (v.status !== 'over' || !v.result) return null;
-  const { winner, reason } = v.result, you = cur.you;
+  const { winner, reason, points } = v.result, you = isLocal() ? null : cur.you;
   const score = winner === 'w' ? '1-0' : winner === 'b' ? '0-1' : '1/2-1/2';
-  const name = c => sideName(c, true);
-  const wins = w => (w === you ? 'You win!' : you ? `${name(w)} wins.` : `${name(w)} (${COLOR_NAME[w]}) wins.`);
+  const shown = points ? `${frac(points.w)}–${frac(points.b)}` : score.replace(/1\/2/g, '½');
+  const name = c => (isLocal() ? COLOR_NAME[c] : sideName(c, true));
+  const wins = w => (w === you ? 'You win!' : you || isLocal() ? `${name(w)} wins.` : `${name(w)} (${COLOR_NAME[w]}) wins.`);
   const loser = winner && otherSide(winner);
+  const giver = points && (points.w > points.b ? 'w' : 'b');
   const texts = {
     checkmate: () => `Checkmate. ${wins(winner)}`,
     resign: () => (loser === you ? `You resigned. ${name(winner)} wins.` : you ? `${name(loser)} resigned. You win!` : `${name(loser)} resigned. ${name(winner)} wins.`),
     time: () => (loser === you ? 'Your time ran out.' : you ? `${name(loser)} ran out of time. You win!` : `${name(loser)} ran out of time. ${name(winner)} wins.`),
     agreement: () => 'A draw, by agreement.',
-    stalemate: () => 'Stalemate: a draw.',
+    stalemate: () => (!points ? 'Stalemate: a draw.'
+      : `Stalemate: ${giver === you ? 'you score' : `${name(giver)} scores`} ¾, as in Gliński’s chess the side that gives stalemate scores ¾ and the other ¼.`),
     material: () => 'A draw: neither side has enough pieces left to checkmate.',
     repetition: () => 'A draw by repetition: the same position came up three times.',
     fifty: () => 'A draw by the fifty-move rule.',
   };
-  return { score, winner, reason, text: (texts[reason] || (() => 'The game is over.'))() };
+  return { score, shown, winner, points: points || null, giver, reason, text: (texts[reason] || (() => 'The game is over.'))() };
 }
 
 // The card over the board: shown while you're at the end of a finished game, until you close it
@@ -410,23 +450,27 @@ function renderCard(live) {
   box.hidden = !(result && live && !cardClosed && !reviewing);
   if (box.hidden) return;
   const card = box.querySelector('.go-card');
-  const you = cur.you;
-  const outcome = !result.winner || !you ? 'draw' : result.winner === you ? 'win' : 'loss';
+  const you = isLocal() ? null : cur.you;
+  const mine = !you ? null : result.points ? result.points[you] : result.winner ? (result.winner === you ? 1 : 0) : 0.5;
+  const outcome = mine === null || mine === 0.5 ? 'draw' : mine > 0.5 ? 'win' : 'loss';
   card.className = `go-card ${outcome}`;
+  const who = c => (isLocal() ? COLOR_NAME[c] : sideName(c, true));
   $('go-title').textContent = result.reason === 'aborted' ? 'Called off'
+    : result.points ? (result.giver === you ? 'You score ¾' : `${who(result.giver)} scores ¾`)
     : !result.winner ? 'Draw'
-    : you ? (outcome === 'win' ? 'You win!' : `${sideName(result.winner, true)} wins`)
-    : `${sideName(result.winner, true)} wins`;
-  $('go-score').textContent = result.score === '*' ? '' : result.score.replace(/1\/2/g, '½');
-  const moves = Math.ceil(game.history().length / 2);
-  const length = `${moves} move${moves === 1 ? '' : 's'}`;
-  const how = REASONS[result.reason] || result.text;
-  $('go-reason').textContent = isBot() ? `${how} Level ${level()}, ${length}.` : `${how} ${bothTimes(cur.view.times)}, ${length}.`;
-  $('go-review').hidden = !game.history().length;
-  $('go-again').hidden = !(isBot() && you);
+    : you ? (outcome === 'win' ? 'You win!' : `${who(result.winner)} wins`)
+    : `${who(result.winner)} wins`;
+  $('go-score').textContent = result.shown;
+  const n = Math.ceil(moves.length / 2);
+  const length = `${n} move${n === 1 ? '' : 's'}`;
+  const how = result.points ? 'Stalemate: ¾ to the side that gave it.' : REASONS[result.reason] || result.text;
+  const kind = isBot() ? capital(mode.levelBrief(level())) : isLocal() ? 'Two players on one device' : bothTimes(cur.view.times);
+  $('go-reason').textContent = `${how} ${kind}, ${length}.`;
+  $('go-review').hidden = !moves.length;
+  $('go-again').hidden = !((isBot() || isLocal()) && cur.you);
 }
 
-// In order after any moves still on their way (a Stockfish move sent a moment ago, say)
+// In order after any moves still on their way (a bot move sent a moment ago, say)
 function after(action) {
   const id = cur.id;
   outbox = outbox.then(async () => {
@@ -435,16 +479,19 @@ function after(action) {
 }
 
 function takeBack() {
-  if (!cur || !isBot()) return;
+  if (!cur || !(isBot() || isLocal())) return;
   stopEngine();
   board.cancelPremove();
+  notice = null;
   after('undo');
 }
 
 async function resign() {
   if (!cur || !playing()) return;
-  const who = isBot() ? 'Stockfish' : them();
-  if (!(await confirmBox(`Resign this game? ${who} will be given the win.`, 'Resign'))) return;
+  const turn = rules.turn(latest());
+  const ask = isLocal() ? `Resign for ${COLOR_NAME[turn]}? ${COLOR_NAME[otherSide(turn)]} will be given the win.`
+    : `Resign this game? ${isBot() ? mode.botName : them()} will be given the win.`;
+  if (!(await confirmBox(ask, 'Resign'))) return;
   stopEngine();
   after('resign');
 }
@@ -461,14 +508,21 @@ async function openGame(id, { join = false } = {}) {
   } catch (e) {
     return gameProblem(e.status === 404 ? 'That game link doesn’t work: there’s no such game (finished games are kept three months).' : `Couldn’t open that game: ${e.message}`);
   }
-  if (v.variant !== 'chess') return location.replace(gamePath(id, v.variant) + (join ? '&join=1' : ''));
+  // A game of another mode: the page turns into that mode, and the address says so
+  if (v.variant !== mode.id) {
+    if (!MODES[v.variant]) return gameProblem('That game is of a kind this page can’t show.');
+    setMode(v.variant);
+    history.replaceState(null, '', gamePath(id, v.variant));
+    showView('game');
+  }
   if (!v.you && v.status === 'waiting') {
     const side = v.players.w.joined ? 'b' : 'w';
     const maker = v.players[otherSide(side)].name || 'Someone';
     const times = !v.times ? 'no clock'
       : timeText(v.times[side]) === timeText(v.times[otherSide(side)]) ? `${timeText(v.times[side])} each`
       : `you ${timeText(v.times[side])}, them ${timeText(v.times[otherSide(side)])}`;
-    if (!join && !(await confirmBox(`${maker} invites you to play ${COLOR_NAME[side]} (${times}). Play?`, 'Play'))) return go('/');
+    const game = mode.id === 'chess' ? '' : ` in ${mode.name.toLowerCase()}`;
+    if (!join && !(await confirmBox(`${maker} invites you to play ${COLOR_NAME[side]}${game} (${times}). Play?`, 'Play'))) return go(home());
     try {
       await joinGame(id);
       v = await getGame(id);
@@ -477,21 +531,23 @@ async function openGame(id, { join = false } = {}) {
     }
   }
   cur = { id, you: v.you, view: v, at: performance.now(), stop: null, problem: null };
-  game = new Chess(v.start);
-  startFen = v.start;
-  orientation = v.you === 'b' ? 'black' : 'white';
+  start = v.start;
+  moves = [];
+  orientation = v.you === 'b' && !v.local ? 'b' : 'w';
   cardClosed = false;
   view = null;
   review = null;
   reviewing = false;
   explore = null;
   pending = 0;
-  outbox = Promise.resolve();   // (a Stockfish that broke stays broken: engineError isn't reset here)
+  outbox = Promise.resolve();   // (a bot that broke stays broken: engineError isn't reset here)
   document.body.classList.toggle('watching', !v.you);
+  // Against the bot, its engine starts now, so one that can't work is said at once (not on its first turn)
+  if (v.bot && v.you) engineFor('player');
   cur.stop = follow(id, w => applyView(w));
   applyView(v, true);
   clockTimer = setInterval(renderClocks, 200);
-  // Being there counts (a player's page keeps the game in View games while it's open)
+  // Being there counts (a player's page keeps the game in Live games while it's open)
   if (v.you) presenceTimer = setInterval(() => { if (playing()) getGame(id).catch(() => {}); }, 10 * 60_000);
 }
 
@@ -503,8 +559,10 @@ function gameProblem(text) {
 
 function closeGame() {
   document.body.classList.remove('no-game', 'watching', 'reviewing', 'eval-on');
-  board.setAutoShapes([]);   // shapes left on a hidden board are drawn at NaN when it's measured at 0 × 0
-  board.setShapes([]);
+  if (board) {
+    board.setAutoShapes([]);   // shapes left on a hidden board are drawn at NaN when it's measured at 0 × 0
+    board.clearShapes();
+  }
   if (!cur) return;
   stopEngine();
   dropReview();
@@ -528,8 +586,16 @@ function renderOnline() {
   box.hidden = !you || !!v.bot;
   if (box.hidden) return;
   const live = v.status === 'playing';
+  if (isLocal()) {
+    // On one device: a draw is agreed at once, and the game can be called off at any point
+    for (const id of ['ob-link-row', 'ob-accept', 'ob-decline']) $(id).hidden = true;
+    $('ob-draw').hidden = $('ob-abort').hidden = !live;
+    $('ob-draw').disabled = false;
+    $('ob-draw').textContent = 'Agree a draw';
+    return;
+  }
   $('ob-link-row').hidden = !(v.status === 'waiting') || !!v.rematchOf;   // a rematch is for them only: no link to send
-  $('ob-link').value = `${location.origin}/?g=${cur.id}`;
+  $('ob-link').value = `${location.origin}${gamePath(cur.id, mode.id)}`;
   const theirOffer = live && v.drawOffer === otherSide(you);
   $('ob-draw').hidden = !live || theirOffer;
   $('ob-draw').disabled = v.drawOffer === you;
@@ -541,8 +607,7 @@ function renderOnline() {
 // Each side's clock, counting down between the server's updates from what it last said (by this
 // device's own timer, so its clock being off doesn't matter)
 function renderClocks() {
-  const bottom = orientation === 'white' ? 'w' : 'b';
-  for (const [id, side] of [['bottom-player', bottom], ['top-player', otherSide(bottom)]]) {
+  for (const [id, side] of [['bottom-player', orientation], ['top-player', otherSide(orientation)]]) {
     const el = $(id).querySelector('.clock');
     el.hidden = !cur?.view.clocks;
     if (el.hidden) continue;
@@ -557,8 +622,8 @@ function renderClocks() {
 
 // On a finished game between people, the card's New game is the rematch (online.js)
 const rematch = rematchButtons({
-  current: () => (cur && !cur.view.bot ? cur : null),
-  open: (id, variant) => (variant !== 'chess' ? location.assign(gamePath(id, variant)) : go(gamePath(id, 'chess'))),
+  current: () => (cur && !cur.view.bot && !cur.view.local ? cur : null),
+  open: (id, variant) => go(gamePath(id, variant)),
   problem: text => { if (cur) cur.problem = text; render(); },
   Them: () => them(),
 });
@@ -572,16 +637,17 @@ function renderWatching(s) {
   const lines = watching && prefs.watchLines;
   if (!reviewing) {
     $('rv-lines').hidden = !lines;
-    if (lines) { if (lineState.fen !== s.fen) wantLines(s.fen); renderLines(); } else if (lineState.fen) stopLines();
+    if (lines) { if (lineState.key !== keyOf(s.pos)) wantLines(s.pos); renderLines(); } else if (lineState.key) stopLines();
   }
 }
 $('watch-eval').onchange = e => { prefs.watchEval = e.target.checked; savePrefs(); render(); };
 $('watch-lines').onchange = e => { prefs.watchLines = e.target.checked; savePrefs(); render(); };
 
 // --- The game review -----------------------------------------------------------------------------
-// Every position of the finished game is analysed at full strength (one at a time, saving as it
+// Every position of the finished game is analysed by the mode's bot (one at a time, saving as it
 // goes, so a reload carries on where it stopped), and each move is rated by how much of the mover's
-// winning chances it gave away (review.js). The analysis is kept in this browser.
+// winning chances it gave away (review.js, on the mode's curve). The analysis is kept in this browser.
+const keyOf = pos => `${pos.start}|${pos.moves.join(' ')}`;
 function savedReview() {
   const r = store.get(REVIEWS, {})[cur.id];
   return r && r.key === gameKey() && Array.isArray(r.positions) ? r : null;
@@ -596,8 +662,16 @@ function keepReview() {
   store.set(REVIEWS, all);
 }
 
+// A position the bot needn't be asked about: mate, stalemate, or a draw by the rules at the game's end
+function settled(pos) {
+  if (!rules.legal(pos.state).length) return mode.inCheck(pos.state) ? { mate: 0 } : mode.stalemated;
+  const r = replay(pos.start, pos.moves);
+  if (r.result && ['material', 'repetition', 'fifty'].includes(r.result.reason)) return { cp: 0 };
+  return null;
+}
+
 async function startReview() {
-  if (!result || !game.history().length) return;
+  if (!result || !moves.length) return;
   reviewing = true;
   cardClosed = true;
   reviewError = null;
@@ -606,23 +680,23 @@ async function startReview() {
   if (!review) review = savedReview() || { key: gameKey(), positions: [] };
   render();
   const mine = ++analysing;
-  analyst ||= new Engine();
-  const fens = [startFen, ...game.history({ verbose: true }).map(m => m.after)];
-  for (let i = review.positions.length; i < fens.length; i++) {
-    const pos = new Chess(fens[i]);
+  const analyst = engineFor('review');
+  const { states } = played(), key = review.key;
+  for (let i = review.positions.length; i < states.length; i++) {
+    const pos = { start, moves: moves.slice(0, i), state: states[i] };
     let found;
-    if (pos.isCheckmate()) found = { score: { mate: 0 }, best: null };   // the side to move is mated
-    else if (pos.isStalemate() || pos.isInsufficientMaterial()) found = { score: { cp: 0 }, best: null };
+    const score = settled(pos);
+    if (score) found = { score, best: null };
     else {
       try {
-        found = await analyst.analyse(fens[i]);
+        found = await analyst.analyse(pos);
       } catch (e) {
         if (mine === analysing) { reviewError = e.message || String(e); render(); }
         return;
       }
     }
-    if (mine !== analysing) return;   // the review was left meanwhile
-    review.positions.push({ ...found, turn: pos.turn(), legal: pos.moves().length });
+    if (mine !== analysing || !review || review.key !== key) return;   // the review was left meanwhile
+    review.positions.push({ ...found, turn: rules.turn(pos.state), legal: rules.legal(pos.state).length });
     keepReview();
     render();
   }
@@ -632,107 +706,104 @@ async function startReview() {
 // starts a line there; inside a line, it carries on from where you are (cutting what came after).
 async function tryMove(from, to) {
   const s = shown();
-  const pos = new Chess(s.fen);
-  const piece = pos.get(from);
-  let promotion;
-  if (piece && piece.type === 'p' && (to[1] === '8' || to[1] === '1')) {
-    promotion = await choosePromotion(piece.color);
-    if (!promotion) return render();
-  }
-  let m;
-  try { m = pos.move({ from, to, promotion }); } catch { return render(); }
-  addToLine(s, [{ uci: uciOf(m), san: m.san, fen: pos.fen(), color: m.color, captured: m.captured }]);
+  const move = await pickMove(s.state, from, to);
+  if (!move) return render();
+  addToLine(s, [move]);
 }
 
-function addToLine(s, moves) {
+function addToLine(s, list) {
   if (!explore) explore = { from: s.ply, moves: [], at: 0 };
-  explore.moves = [...explore.moves.slice(0, explore.at), ...moves];
+  explore.moves = [...explore.moves.slice(0, explore.at), ...list];
   explore.at = explore.moves.length;
   render();
 }
 
-// A move inside one of the top lines: plays the line up to it, as a line of your own
-function playLine(fen, pv, upto) {
-  const s = shown();
-  if (s.fen !== fen) return;
-  const pos = new Chess(fen);
-  const moves = [];
-  for (const uci of pv.slice(0, upto + 1)) {
-    let m;
-    try { m = pos.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }); } catch { break; }
-    moves.push({ uci, san: m.san, fen: pos.fen(), color: m.color, captured: m.captured });
+// The moves of a line that are legal from a position: as many as play out (a line from an engine
+// can run past the end of the game). replay() above falls back to the start on an illegal move, so
+// this asks the rules move by move.
+const checked = (pos, line) => {
+  const out = [];
+  for (const m of line) {
+    const r = rules.replay(pos.start, [...pos.moves, ...out, m]);
+    if (r.error) break;
+    out.push(m);
   }
-  if (moves.length) addToLine(s, moves);
+  return out;
+};
+
+// A move inside one of the top lines: plays the line up to it, as a line of your own
+function playLine(pos, pv, upto) {
+  const s = shown();
+  if (keyOf(s.pos) !== keyOf(pos)) return;
+  const list = checked(pos, pv.slice(0, upto + 1));
+  if (list.length) addToLine(s, list);
 }
 
 function leaveLine() { if (explore) { view = explore.from; explore = null; render(); } }
 
-function renderExplore() {
+function renderExplore(s) {
   const box = $('rv-explore');
   box.hidden = !explore;
   if (!explore) return;
   const out = $('rv-explore-moves');
   out.replaceChildren();
-  let number = Math.floor(explore.from / 2) + (Number(startFen.split(' ')[5]) || 1);
-  explore.moves.forEach((m, i) => {
-    if (m.color === 'w') out.append(`${number}. `);
-    else if (i === 0) out.append(`${number}… `);
+  const names = s.played.names;
+  explore.moves.forEach((_, i) => {
+    const j = explore.from + i;
+    if (plySide(j) === 'w') out.append(`${moveNumber(j)}. `);
+    else if (i === 0) out.append(`${moveNumber(j)}… `);
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = m.san;
+    b.textContent = names[j] ?? replay(start, [...moves.slice(0, explore.from), ...explore.moves]).names[j];
     b.dataset.at = String(i + 1);
     if (i + 1 === explore.at) b.classList.add('current');
     out.append(b, ' ');
-    if (m.color === 'b') number++;
   });
 }
 $('rv-explore-moves').onclick = e => { const b = e.target.closest('button[data-at]'); if (b && explore) { explore.at = Number(b.dataset.at); render(); } };
 $('rv-back').onclick = leaveLine;
 
-// The top three lines for a position: asked for when the position on the board changes, shown
-// as Stockfish searches deeper. The search for the position before is stopped first.
-function wantLines(fen) {
-  if (lineState.fen === fen) return;
+// The top three lines for a position: asked for when the position on the board changes, shown as
+// the bot searches deeper. The search for the position before is stopped first.
+function wantLines(pos) {
+  const key = keyOf(pos);
+  if (lineState.key === key) return;
   const mine = ++lineRequest;
-  lineState = { fen, lines: [], depth: 0 };
-  if (new Chess(fen).isGameOver()) { lineState.over = true; return; }
-  liner ||= new Engine();
+  lineState = { key, pos, lines: [], depth: 0 };
+  if (!rules.legal(pos.state).length || replay(pos.start, pos.moves).result) { lineState.over = true; return; }
+  const liner = engineFor('lines');
   liner.stop();
   const still = () => mine === lineRequest;
-  liner.lines(fen, {}, (lines, depth) => { if (still()) { lineState = { fen, lines, depth }; renderLines(); } })
-    .then(lines => { if (still() && lines.length) { lineState = { ...lineState, lines, done: true }; renderLines(); } })
+  liner.lines(pos, (lines, depth) => { if (still()) { lineState = { key, pos, lines, depth }; renderLines(); } })
+    .then(lines => { if (still() && lines.length) { lineState = { ...lineState, lines, depth: lines[0]?.depth || lineState.depth, done: true }; renderLines(); } })
     .catch(e => { if (still()) { lineState = { ...lineState, error: e.message || String(e) }; renderLines(); } });
 }
 
 function stopLines() {
   lineRequest++;
-  lineState = { fen: null, lines: [], depth: 0 };
-  if (liner) liner.stop();
+  lineState = { key: null, lines: [], depth: 0 };
+  stopEngines('lines');
 }
 
 // A line of moves as people write them, each move a button that plays the line up to it
-function lineButtons(fen, pv, plies = 9) {
-  const pos = new Chess(fen);
-  let number = Number(fen.split(' ')[5]) || 1;
+function lineButtons(pos, pv, plies = 9) {
+  const list = checked(pos, pv.slice(0, plies));
+  const names = replay(pos.start, [...pos.moves, ...list]).names;
   const out = document.createElement('span');
   out.className = 'rv-pv';
-  pv.slice(0, plies).every((uci, i) => {
-    const turn = pos.turn();
-    let m;
-    try { m = pos.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }); } catch { return false; }
-    if (turn === 'w') out.append(`${number}. `);
-    else if (i === 0) out.append(`${number}… `);
+  list.forEach((_, i) => {
+    const j = pos.moves.length + i;
+    if (plySide(j) === 'w') out.append(`${moveNumber(j)}. `);
+    else if (i === 0) out.append(`${moveNumber(j)}… `);
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'pv-move';
-    b.textContent = m.san;
-    b.onclick = () => { if (!reviewing) return; playLine(fen, pv, i); };
+    b.textContent = names[j];
+    b.onclick = () => { if (!reviewing) return; playLine(pos, pv, i); };
     b.disabled = !reviewing;
     out.append(b, ' ');
-    if (turn === 'b') number++;
-    return true;
   });
-  if (pv.length > plies) out.append('…');
+  if (pv.length > list.length) out.append('…');
   return out;
 }
 
@@ -741,13 +812,13 @@ function renderLines() {
   box.replaceChildren();
   const head = document.createElement('p');
   head.className = 'rv-lines-head';
-  const { fen, lines, depth, over, error } = lineState;
-  if (!fen) return;
-  if (error) head.textContent = `Stockfish isn’t working: ${error}.`;
+  const { key, pos, lines, depth, over, error, done } = lineState;
+  if (!key) return;
+  if (error) head.textContent = `${mode.botName} isn’t working: ${error}.`;
   else if (over) head.textContent = 'No moves to suggest: the game is over here.';
-  else head.textContent = depth ? `Top lines · depth ${depth}` : 'Top lines · thinking…';
+  else head.textContent = depth ? `Top lines · depth ${depth}${done || mode.id === 'chess' ? '' : ' · thinking…'}` : 'Top lines · thinking…';
   box.append(head);
-  const turn = fen.split(' ')[1];
+  const turn = rules.turn(pos.state);
   for (const line of lines) {
     const row = document.createElement('div');
     row.className = 'rv-line';
@@ -755,23 +826,24 @@ function renderLines() {
     const text = evalText(line.score, turn);
     score.className = `rv-score ${/^−/.test(text) ? 'black' : 'white'}`;
     score.textContent = text;
-    row.append(score, lineButtons(fen, line.pv));
+    row.append(score, lineButtons(pos, line.pv));
     box.append(row);
   }
   // While trying a line, or watching with the bar on, the bar follows the best line's score; in your
-  // line, an arrow shows Stockfish's best move
+  // line, an arrow shows the bot's best move
   if (explore || (!reviewing && !cur?.you && prefs.watchEval)) drawBar(lines[0]?.score, turn);
   if (explore && reviewing) bestArrow();
+  keepCurrentInView();
 }
 function bestArrow() {
-  const pv = lineState.lines[0]?.pv;
-  board.setAutoShapes(pv?.[0] && lineState.fen === shown().fen ? [{ orig: pv[0].slice(0, 2), dest: pv[0].slice(2, 4), brush: 'blue' }] : []);
+  const best = fromTo(lineState.lines[0]?.pv?.[0]);
+  board.setAutoShapes(best && lineState.key === keyOf(shown().pos) ? [{ orig: best[0], dest: best[1], brush: 'blue' }] : []);
 }
 
 function leaveReview() {
   stopLines();
   analysing++;
-  if (analyst) analyst.stop();
+  stopEngines('review');
   reviewing = false;
   explore = null;
   view = null;
@@ -781,65 +853,59 @@ function leaveReview() {
 function dropReview() {
   stopLines();
   analysing++;
-  if (analyst) analyst.stop();
+  stopEngines('review');
   review = null;
   reviewing = false;
   explore = null;
 }
 
 // Move i's rating (0 = the first move), once the positions either side of it are analysed
-function ratingOf(i, moves) {
+function ratingOf(i) {
   const p = review && review.positions;
   if (!p || !p[i + 1]) return null;
-  const m = moves[i];
-  return rate(p[i], p[i + 1], uciOf(m), p[i].legal);
-}
-
-// A move in UCI form ("g1f3") as people write it ("Nf3"), in the position it's played from
-function san(fen, uci) {
-  try { return new Chess(fen).move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }).san; } catch { return uci; }
+  return rate(p[i], p[i + 1], moves[i], p[i].legal, mode.k);
 }
 
 // The evaluation bar: White's chances in a position, from a score for the side to move
 // (no score yet: level, with no number)
 function drawBar(score, turn) {
   const bar = $('evalbar');
-  const white = score ? whiteChance(score, turn) : 50;
-  bar.classList.toggle('flipped', orientation === 'black');
+  const white = score ? whiteChance(score, turn, mode.k) : 50;
+  bar.classList.toggle('flipped', orientation === 'b');
   bar.classList.toggle('black-ahead', white < 50);
   bar.querySelector('.fill').style.height = `${white}%`;
   bar.querySelector('.score').textContent = score ? evalText(score, turn).replace(/^[+−]/, '') : '';
 }
 
-// The evaluation bar outside the review: in your game against Stockfish if you chose it, or when
-// watching with the switch on. A Stockfish of its own judges the position on the board, a fresh
-// question each time it changes (a question still being answered is stopped, its answer dropped).
-const showEval = () => !!cur && !reviewing && (cur.you ? isBot() && cur.view.evalBar : !!prefs.watchEval);
-let evaler = null, evalBusy = false;
-let evalState = { fen: null };
-function wantEval(fen) {
-  if (evalState.fen !== fen) {
-    const g = new Chess(fen);
-    evalState = { fen, turn: g.turn(), score: g.isCheckmate() ? { mate: 0 } : g.isDraw() || g.isStalemate() ? { cp: 0 } : null };
+// The evaluation bar outside the review: in your game against the bot (or on one device) if you
+// chose it, or when watching with the switch on. An engine of its own judges the position on the
+// board, a fresh question each time it changes (a question still being answered is dropped).
+const showEval = () => !!cur && !reviewing && (cur.you ? (isBot() || isLocal()) && cur.view.evalBar : !!prefs.watchEval);
+let evalBusy = false;
+let evalState = { key: null };
+function wantEval(pos) {
+  const key = keyOf(pos);
+  if (evalState.key !== key) {
+    evalState = { key, pos, turn: rules.turn(pos.state), score: settled(pos) };
     if (!evalState.score) askEval();
   }
   drawBar(evalState.score, evalState.turn);
 }
 async function askEval() {
-  if (evalBusy) { evaler.stop(); return; }   // the loop below asks again, about where the board is now
+  if (evalBusy) { if (mode.id === 'chess') stopEngines('eval'); return; }   // the loop below asks again, about where the board is now
   evalBusy = true;
-  evaler ||= new Engine();
+  const evaler = engineFor('eval');
   try {
     for (;;) {
       const st = evalState;
-      if (!st.fen || st.score || !showEval()) break;
-      const r = await evaler.analyse(st.fen, { depth: 14, movetime: 400 });
+      if (!st.key || st.score || !showEval()) break;
+      const score = await evaler.evaluate(st.pos);
       if (evalState !== st) continue;
-      if (!r.score) break;
-      evalState = { ...st, score: r.score };
+      if (!score) break;
+      evalState = { ...st, score };
       if (showEval()) drawBar(evalState.score, evalState.turn);
     }
-  } catch { /* Stockfish not working: the bar just stays level */ } finally { evalBusy = false; }
+  } catch { /* the bot not working: the bar just stays level */ } finally { evalBusy = false; }
 }
 
 function renderReview(s) {
@@ -852,77 +918,77 @@ function renderReview(s) {
   if (!reviewing) {
     board.setAutoShapes([]);
     // A watcher with best lines on: the bar follows them (renderLines) rather than asking again
-    if (live && !(prefs.watchLines && !cur.you)) wantEval(s.fen);
-    else if (live && lineState.lines[0]) drawBar(lineState.lines[0].score, s.fen.split(' ')[1]);
+    if (live && !(prefs.watchLines && !cur.you)) wantEval(s.pos);
+    else if (live && lineState.lines[0]) drawBar(lineState.lines[0].score, rules.turn(s.state));
     return;
   }
-  const { moves, ply } = s;
+  const { ply } = s, n = moves.length, names = played().names;
   $('rv-lines').hidden = false;
-  renderExplore();
+  renderExplore(s);
   const positions = review ? review.positions : [];
-  const total = moves.length + 1;
-  const fullMoves = Math.ceil(moves.length / 2);
+  const total = n + 1;
+  const fullMoves = Math.ceil(n / 2);
 
   // Progress while it works
   const progress = $('rv-progress');
   progress.hidden = positions.length >= total && !reviewError;
   progress.querySelector('span').textContent = reviewError
-    ? `Stockfish isn’t working: ${reviewError}. Reload the page to try again.`
+    ? `${mode.botName} isn’t working: ${reviewError}. Reload the page to try again.`
     : `Analysing move ${Math.min(Math.floor(positions.length / 2) + 1, fullMoves)} of ${fullMoves}…`;
   progress.querySelector('progress').value = positions.length / total;
 
-  if (lineState.fen !== s.fen) { wantLines(s.fen); renderLines(); }
+  if (lineState.key !== keyOf(s.pos)) { wantLines(s.pos); renderLines(); }
   const verdict = $('rv-verdict');
   const shapes = [];
   verdict.style.removeProperty('--rc');
   if (explore) {
-    // Your own line: Stockfish's top lines judge it, and the bar follows the best one
-    const m = explore.moves[explore.at - 1];
-    verdict.textContent = m ? `After ${m.san} in your line.` : 'Make a move to start a line.';
-    drawBar(lineState.lines[0]?.score, s.fen.split(' ')[1]);
+    // Your own line: the bot's top lines judge it, and the bar follows the best one
+    const m = explore.at ? s.played.names[s.pos.moves.length - 1] : null;
+    verdict.textContent = m ? `After ${m} in your line.` : 'Make a move to start a line.';
+    drawBar(lineState.lines[0]?.score, rules.turn(s.state));
     bestArrow();
   } else {
     // The evaluation bar: White's chances in the position on the board
     const here = positions[ply];
     drawBar(here && here.score, here && here.turn);
-    // The verdict on the move just played, and an arrow for what Stockfish would have played
-    const fens = [startFen, ...moves.map(m => m.after)];
-    const r = ply > 0 ? ratingOf(ply - 1, moves) : null;
+    // The verdict on the move just played, and an arrow for what the bot would have played
+    const r = ply > 0 ? ratingOf(ply - 1) : null;
     if (ply === 0) verdict.textContent = 'The starting position. Step through the moves with ▶ or the arrow keys.';
-    else if (!r) verdict.textContent = `${moves[ply - 1].san}: still being analysed…`;
+    else if (!r) verdict.textContent = `${names[ply - 1]}: still being analysed…`;
     else {
-      const m = moves[ply - 1], before = positions[ply - 1], label = RATING[r.rating].label.toLowerCase();
+      const before = positions[ply - 1], label = RATING[r.rating].label.toLowerCase();
       verdict.replaceChildren();
       verdict.style.setProperty('--rc', `var(--r-${r.rating})`);
       const head = document.createElement('span');
       const b = document.createElement('b');
-      b.textContent = `${m.san}${RATING[r.rating].symbol}`;
+      b.textContent = `${names[ply - 1]}${RATING[r.rating].symbol}`;
       const what = r.forced ? ' was the only move.' : r.rating === 'best' ? ' was the best move.'
         : ` was ${/^[aeiou]/.test(label) ? 'an' : 'a'} ${label}.`;
-      head.append(`${possessive(m.color)} `, b, what);
+      head.append(`${possessive(plySide(ply - 1))} `, b, what);
       const line = document.createElement('span');
       line.className = 'best';
       const now = positions[ply];
       const evalNow = !now ? '' : now.score && now.score.mate === 0 ? 'Checkmate.' : `Evaluation ${evalText(now.score, now.turn)}.`;
-      line.textContent = [r.rating !== 'best' && before.best ? `Best was ${san(fens[ply - 1], before.best)}.` : '', evalNow].filter(Boolean).join(' ');
+      const bestName = before.best && checked({ start, moves: moves.slice(0, ply - 1) }, [before.best]).length
+        ? replay(start, [...moves.slice(0, ply - 1), before.best]).names.at(-1) : null;
+      line.textContent = [r.rating !== 'best' && bestName ? `Best was ${bestName}.` : '', evalNow].filter(Boolean).join(' ');
       verdict.append(head, line);
-      if (r.rating !== 'best' && before.best) shapes.push({ orig: before.best.slice(0, 2), dest: before.best.slice(2, 4), brush: 'green' });
-      // The move's badge on the corner of the square it landed on (drawn by chessground in a
-      // 100 × 100 box over the square; colours come from the stylesheet, as the security policy
-      // allows no inline styles)
-      shapes.push({ orig: m.to, customSvg: { html: `<g class="sq-badge" data-rating="${r.rating}"><circle cx="82" cy="18" r="17"/><text x="82" y="19">${RATING[r.rating].badge}</text></g>` } });
+      const best = r.rating !== 'best' && fromTo(before.best);
+      if (best) shapes.push({ orig: best[0], dest: best[1], brush: 'green' });
+      // The move's badge on the corner of the square (or cell) it landed on
+      shapes.push({ orig: fromTo(moves[ply - 1])[1], badge: { rating: r.rating, text: RATING[r.rating].badge } });
     }
     board.setAutoShapes(shapes);
   }
 
   // The graph: White's chances move by move, with the poor moves marked and the current one lit
   const svg = $('rv-graph');
-  const x = i => (moves.length ? (i / moves.length) * 100 : 0);
+  const x = i => (n ? (i / n) * 100 : 0);
   const y = p => 32 - (p / 100) * 32;
-  const points = positions.map((p, i) => `${x(i).toFixed(2)},${y(whiteChance(p.score, p.turn)).toFixed(2)}`);
+  const points = positions.map((p, i) => `${x(i).toFixed(2)},${y(whiteChance(p.score, p.turn, mode.k)).toFixed(2)}`);
   let marks = '';
-  for (let i = 0; i < moves.length; i++) {
-    const ri = ratingOf(i, moves);
+  for (let i = 0; i < n; i++) {
+    const ri = ratingOf(i);
     if (ri && ['inaccuracy', 'mistake', 'blunder'].includes(ri.rating)) {
       marks += `<line class="mark" data-rating="${ri.rating}" x1="${x(i + 1)}" x2="${x(i + 1)}" y1="0" y2="32"/>`;
     }
@@ -934,10 +1000,10 @@ function renderReview(s) {
 
   // The summary: accuracy and how many moves of each rating, for each side
   const sides = ['w', 'b'].map(c => ({ c, name: sideName(c, true), losses: [], counts: {} }));
-  for (let i = 0; i < moves.length; i++) {
-    const ri = ratingOf(i, moves);
+  for (let i = 0; i < n; i++) {
+    const ri = ratingOf(i);
     if (!ri) continue;
-    const side = sides.find(t => t.c === moves[i].color);
+    const side = sides.find(t => t.c === plySide(i));
     side.losses.push(ri.loss);
     side.counts[ri.rating] = (side.counts[ri.rating] || 0) + 1;
   }
@@ -957,7 +1023,7 @@ function renderReview(s) {
     return tr;
   };
   const head = document.createElement('thead');
-  head.append(row([['', null, 'th'], ...sides.map(t => [`${t.name} (${COLOR[t.c]})`, null, 'th'])]));
+  head.append(row([['', null, 'th'], ...sides.map(t => [t.name === COLOR_NAME[t.c] ? t.name : `${t.name} (${COLOR_NAME[t.c].toLowerCase()})`, null, 'th'])]));
   const body = document.createElement('tbody');
   body.append(row([['Accuracy'], ...sides.map(t => [acc(t)])], 'acc'));
   for (const rt of RATINGS) body.append(row([[rt.label, rt.id, 'td', 'label'], ...sides.map(t => [String(t.counts[rt.id] || 0), t.counts[rt.id] ? rt.id : null])]));
@@ -967,7 +1033,7 @@ function renderReview(s) {
 // --- Boxes -----------------------------------------------------------------------------------------
 function choosePromotion(color) {
   const box = $('promotion');
-  for (const p of box.querySelectorAll('piece')) p.className = `${p.className.split(' ')[0]} ${COLOR[color] || 'white'}`;
+  for (const p of box.querySelectorAll('piece')) p.className = `${p.className.split(' ')[0]} ${color === 'b' ? 'black' : 'white'}`;
   return new Promise(resolve => {
     const pick = e => {
       const b = e.target.closest('button[data-piece]');
@@ -998,11 +1064,22 @@ function confirmBox(text, yes) {
   });
 }
 
+// Square chess only: the game as a PGN file
+const pgnDate = t => { const d = new Date(t || Date.now()); return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`; };
 function downloadPgn() {
-  const blob = new Blob([game.pgn() + '\n'], { type: 'application/x-chess-pgn' });
+  if (!cur || !mode.pgn) return;
+  const v = cur.view;
+  const g = new Chess(start);
+  for (const m of moves) g.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] });
+  for (const c of ['w', 'b']) g.setHeader(COLOR_NAME[c], v.players[c].bot ? `Stockfish level ${v.players[c].level}` : v.players[c].name || '?');
+  g.setHeader('Event', v.bot ? 'Game against Stockfish' : v.local ? 'Two players on one device' : 'Casual game');
+  g.setHeader('Site', 'chess.pacificfish.ca');
+  g.setHeader('Date', pgnDate(v.created));
+  g.setHeader('Result', result && result.score !== '*' ? result.score : '*');
+  const blob = new Blob([g.pgn() + '\n'], { type: 'application/x-chess-pgn' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `chess-${(game.getHeaders().Date || 'game').replace(/\./g, '-')}.pgn`;
+  a.download = `chess-${pgnDate(v.created).replace(/\./g, '-')}.pgn`;
   document.body.append(a);
   a.click();
   a.remove();
@@ -1018,11 +1095,10 @@ function show(ply) {
     else explore.at = Math.min(explore.moves.length, ply);
     return render();
   }
-  const total = game.history().length;
-  view = ply >= total ? null : Math.max(0, ply);
+  view = ply >= moves.length ? null : Math.max(0, ply);
   render();
 }
-const shownPly = () => (explore ? explore.at : view === null ? game.history().length : view);
+const shownPly = () => (explore ? explore.at : view === null ? moves.length : view);
 
 $('first').onclick = () => (explore ? leaveLine() : show(0));
 $('prev').onclick = () => show(shownPly() - 1);
@@ -1030,7 +1106,7 @@ $('next').onclick = () => show(shownPly() + 1);
 $('last').onclick = () => show(Infinity);
 $('moves').onclick = e => { const b = e.target.closest('button[data-ply]'); if (b) { explore = null; show(Number(b.dataset.ply)); } };
 document.addEventListener('keydown', e => {
-  if (!cur || document.querySelector('dialog[open]') || e.target.closest('input, textarea, select')) return;
+  if (!cur || document.querySelector('dialog[open]') || e.target.closest('input, textarea, select, summary')) return;
   const keys = { ArrowLeft: () => show(shownPly() - 1), ArrowRight: () => show(shownPly() + 1), Home: () => (explore ? leaveLine() : show(0)), End: () => show(Infinity) };
   if (keys[e.key]) { e.preventDefault(); keys[e.key](); }
 });
@@ -1041,25 +1117,59 @@ $('rv-exit').onclick = leaveReview;
 $('rv-graph').onclick = e => {
   const r = e.currentTarget.getBoundingClientRect();
   explore = null;
-  show(Math.round(((e.clientX - r.left) / r.width) * game.history().length));
+  show(Math.round(((e.clientX - r.left) / r.width) * moves.length));
 };
-$('go-new').onclick = () => { const a = rematch.cardAction(); if (a) rematch.click(a); else go('/#new'); };
-$('go-again').onclick = () => startGame({ against: 'bot', color: cur.you, level: level(), evalBar: !!cur.view.evalBar });
+$('go-new').onclick = () => { const a = rematch.cardAction(); if (a) rematch.click(a); else go(`${home()}#new`); };
+$('go-again').onclick = () => startGame(isLocal()
+  ? { against: 'local', evalBar: !!cur.view.evalBar }
+  : { against: 'bot', color: cur.you, level: level(), evalBar: !!cur.view.evalBar });
 $('go-close').onclick = () => { cardClosed = true; render(); };
 $('undo').onclick = takeBack;
-$('flip').onclick = () => { orientation = orientation === 'white' ? 'black' : 'white'; render(); };
+$('flip').onclick = () => {
+  orientation = otherSide(orientation);
+  if (isLocal() && prefs.autoTurn) { prefs.autoTurn = false; savePrefs(); }   // turning it yourself turns that off
+  render();
+};
+$('auto-turn').onchange = e => { prefs.autoTurn = e.target.checked; savePrefs(); render(); };
 $('download').onclick = downloadPgn;
 $('resign').onclick = resign;
 $('ob-copy').onclick = () => {
   const done = () => { $('ob-copy').textContent = 'Copied!'; setTimeout(() => { $('ob-copy').textContent = 'Copy link'; }, 1500); };
   navigator.clipboard?.writeText($('ob-link').value).then(done, () => $('ob-link').select()) ?? $('ob-link').select();
 };
-$('ob-draw').onclick = () => onlineAction('draw');
+$('ob-draw').onclick = () => (isLocal() ? onlineAction('draw', ['Agree a draw? The game ends level.', 'Draw']) : onlineAction('draw'));
 $('ob-accept').onclick = () => onlineAction('draw');
 $('ob-decline').onclick = () => onlineAction('decline');
-$('ob-abort').onclick = () => onlineAction('abort', ['Call off this game? It won’t count for either side.', 'Call off']);
+$('ob-abort').onclick = () => onlineAction('abort', [isLocal() ? 'Call off this game? It isn’t kept.' : 'Call off this game? It won’t count for either side.', 'Call off']);
 
-// --- The places: home, New game, Live games, View games ----------------------------------------
+// --- The mode: chess or hexagonal chess, the same page ----------------------------------------------
+const home = (m = mode) => (m.id === 'hex' ? '/hex' : '/');
+function setMode(id) {
+  const next = modeOf(id);
+  if (board && next === mode) return;
+  if (cur) closeGame();
+  for (const e of Object.values(engines[mode.id] || {})) e.stop();
+  evalState = { key: null };
+  lineState = { key: null, lines: [], depth: 0 };
+  mode = next;
+  rules = mode.rules;
+  replays.clear();
+  for (const m of Object.values(MODES)) $(m.boardId).hidden = m !== mode;
+  board = boardFor(mode, onBoardMove);
+  document.body.dataset.mode = mode.id;
+  document.body.classList.toggle('hex-page', mode.id === 'hex');
+  document.title = mode.title;
+  $('home-title').textContent = mode.name;
+  $('mode-now').textContent = `Now: ${mode.name}`;
+  $('mode-label').textContent = mode.name;
+  $('mode-short').textContent = mode.short;   // in the narrow menu
+  $('tile-new-sub').textContent = `Play a person, ${mode.botRef}, or two players here`;
+  $('hex-rules').hidden = mode.id !== 'hex';
+  // The links to the places keep you in this mode (and still open in a new tab)
+  for (const a of document.querySelectorAll('a[data-nav][data-place]')) a.href = home() + a.dataset.place;
+}
+
+// --- The places: home, New game, Live games, Past games ------------------------------------------
 const VIEWS = ['home', 'new', 'live', 'past', 'game'];
 let leaving = [];   // what to stop when the page shown changes (live lists)
 function showView(name) {
@@ -1070,24 +1180,25 @@ function showView(name) {
   for (const stop of leaving.splice(0)) stop();
   if (name !== 'game') closeGame();
   // A board drawn while hidden measures 0 × 0: measure it again once it shows
-  if (name === 'game') requestAnimationFrame(() => board.redrawAll());
+  if (name === 'game') requestAnimationFrame(() => board.redraw());
 }
 
 // Where the address says to be
 function route() {
+  setMode(location.pathname.replace(/\/+$/, '') === '/hex' ? 'hex' : 'chess');
   const params = new URLSearchParams(location.search);
   const id = params.get('g');
   if (id) {
     const join = params.get('join') === '1';
-    if (join) history.replaceState(null, '', gamePath(id, 'chess'));   // a reload shouldn't join again
+    if (join) history.replaceState(null, '', gamePath(id, mode.id));   // a reload shouldn't join again
     if (!cur || cur.id !== id) openGame(id, { join });
     return;
   }
+  if (params.has('new')) history.replaceState(null, '', `${home()}#new`);   // the old hex page's address for a new game
   const h = location.hash.replace(/^#/, '');
   if (h === 'new') return showNew();
-  if (h === 'live') return showLive();
+  if (h === 'live' || h === 'games') return showLive();
   if (h === 'past' || h === 'games/past') return showPast();
-  if (h === 'games') return showLive();   // the old View games > Live
   showView('home');
 }
 function go(path) { history.pushState(null, '', path); route(); }
@@ -1099,31 +1210,40 @@ document.addEventListener('click', e => {
   go(a.getAttribute('href'));
 });
 
-// New game: against a person (the default) or Stockfish
+// New game: against a person (the default), the bot, or two players on this device
+function newPrefs() { prefs.new ||= {}; prefs.levels ||= {}; return prefs.new; }
 function showNew() {
   showView('new');
   const f = $('new-form');
-  const p = prefs.new || {};
+  const p = newPrefs();
   if (p.against) f.querySelector(`input[name=against][value="${p.against}"]`).checked = true;
   if (p.side) f.querySelector(`input[name=side][value="${p.side}"]`).checked = true;
   if (p.tc && f.querySelector(`input[name=tc][value="${p.tc}"]`)) f.querySelector(`input[name=tc][value="${p.tc}"]`).checked = true;
-  if (p.level) $('level').value = String(p.level);
+  $('level').max = String(mode.levels.length);
+  $('level').value = String(prefs.levels[mode.id] || mode.defaultLevel);
+  $('ng-bot-name').textContent = mode.botName;
+  $('ng-level-label').firstChild.textContent = `${mode.botName === 'Stockfish' ? 'Stockfish level' : 'How long the bot thinks'} `;
+  $('ng-title').textContent = mode.id === 'chess' ? 'New game' : `New game of ${mode.name.toLowerCase()}`;
   $('ng-eval').checked = !!p.evalBar;
   $('ng-error').textContent = '';
   syncNew();
 }
 function syncNew() {
   const f = $('new-form');
-  const bot = f.querySelector('input[name=against]:checked').value === 'bot';
-  $('ng-bot').hidden = !bot;
-  $('ng-person').hidden = bot;
+  const against = f.querySelector('input[name=against]:checked').value;
+  $('ng-bot').hidden = against !== 'bot';
+  $('ng-person').hidden = against !== 'person';
+  $('ng-side').hidden = against === 'local';
+  $('ng-eval-row').hidden = against === 'person';
+  $('ng-local').hidden = against !== 'local';
   const tc = f.querySelector('input[name=tc]:checked').value;
   $('ng-custom').hidden = tc !== 'custom';
   const same = $('ng-same').checked;
   $('ng-black-row').hidden = same;
   $('ng-w-label').textContent = same ? 'Both sides' : 'White';
   if (same) { $('ng-b-min').value = $('ng-w-min').value; $('ng-b-inc').value = $('ng-w-inc').value; }
-  $('level-name').textContent = `${$('level').value}: ${LEVELS[$('level').value - 1].name}`;
+  const n = Number($('level').value);
+  $('level-name').textContent = mode.id === 'chess' ? `${n}: ${mode.levels[n - 1].name}` : mode.levels[n - 1].name;
 }
 $('new-form').addEventListener('input', syncNew);
 $('new-form').addEventListener('change', syncNew);
@@ -1133,26 +1253,28 @@ $('new-form').addEventListener('submit', async e => {
   const against = f.querySelector('input[name=against]:checked').value;
   const side = f.querySelector('input[name=side]:checked').value;
   const tc = f.querySelector('input[name=tc]:checked').value;
-  prefs.new = { against, side, tc, level: Number($('level').value), evalBar: $('ng-eval').checked };
+  const p = newPrefs();
+  Object.assign(p, { against, side, tc, evalBar: $('ng-eval').checked });
+  if (against === 'bot') prefs.levels[mode.id] = Number($('level').value);
   savePrefs();
   let times = null;
   if (tc === 'custom') {
-    const n = id => Number($(id).value);
-    times = { w: { minutes: n('ng-w-min'), increment: n('ng-w-inc') }, b: { minutes: n('ng-b-min'), increment: n('ng-b-inc') } };
+    const num = id => Number($(id).value);
+    times = { w: { minutes: num('ng-w-min'), increment: num('ng-w-inc') }, b: { minutes: num('ng-b-min'), increment: num('ng-b-inc') } };
   } else if (tc !== 'none') {
     const [minutes, increment] = tc.split('+').map(Number);
     times = { w: { minutes, increment }, b: { minutes, increment } };
   }
-  const settings = against === 'bot'
-    ? { against, color: side, level: Number($('level').value), evalBar: $('ng-eval').checked }
+  const settings = against === 'bot' ? { against, color: side, level: Number($('level').value), evalBar: $('ng-eval').checked }
+    : against === 'local' ? { against, evalBar: $('ng-eval').checked }
     : { against, color: side, times };
   $('ng-start').disabled = true;
   try { await startGame(settings); } catch (err) { $('ng-error').textContent = err.message; } finally { $('ng-start').disabled = false; }
 });
 
 async function startGame(settings) {
-  const r = await createGame({ variant: 'chess', ...settings });
-  go(gamePath(r.id, 'chess'));
+  const r = await createGame({ variant: mode.id, ...settings });
+  go(gamePath(r.id, mode.id));
 }
 
 // Live games: open games waiting for an opponent, live from the server
@@ -1174,36 +1296,40 @@ function showLive() {
   leaving.push(pollLive());   // and the games being played, to watch, checked again and again while the page is open
 }
 
+// Who a side is on a card: their name, or the bot and its level
+const cardName = (g, c) => (g.players[c].bot ? `${modeOf(g.variant).botName} ${modeOf(g.variant).levelShort(g.players[c].level)}` : g.players[c].name || '?');
+const kindOf = g => (g.variant === 'hex' ? 'Hexagonal · ' : '');
+
 // Games in lists: being played (in Live games, a picture of each as it was when the page opened), and past games
 function card(g, { past = false } = {}) {
   const a = document.createElement('a');
   a.className = 'game-card';
   a.href = gamePath(g.id, g.variant);
   a.dataset.id = g.id;
-  if (g.variant === 'chess') a.dataset.nav = '';   // hex games open on their own page
+  a.dataset.nav = '';
   a.append(thumb(g.variant, g.position));
   const who = document.createElement('div');
   who.className = 'gc-who';
-  const name = c => (g.players[c].bot ? `Stockfish ${g.players[c].level}` : g.players[c].name || '?');
   for (const c of ['w', 'b']) {
     const line = document.createElement('span');
     line.className = `gc-side ${c}`;
     if (past && g.result?.winner === c) line.classList.add('won');
-    line.textContent = name(c);
+    line.textContent = cardName(g, c);
     who.append(line);
   }
   const detail = document.createElement('div');
   detail.className = 'gc-detail';
-  const kind = g.variant === 'hex' ? 'Hexagonal · ' : '';
-  const moves = `${Math.ceil(g.moves / 2)} move${Math.ceil(g.moves / 2) === 1 ? '' : 's'}`;
+  const n = Math.ceil(g.moves / 2);
+  const length = `${n} move${n === 1 ? '' : 's'}`;
   if (past) {
     const r = g.result || {};
     const how = { checkmate: 'checkmate', resign: 'resignation', time: 'time', agreement: 'agreement', stalemate: 'stalemate', material: 'material', repetition: 'repetition', fifty: 'fifty moves' }[r.reason] || r.reason;
-    const what = r.winner ? `${name(r.winner)} won by ${how}` : `Draw by ${how}`;
-    detail.textContent = `${kind}${what} · ${moves} · ${new Date(g.ended).toLocaleDateString()}`;
+    const giver = r.points && (r.points.w > r.points.b ? 'w' : 'b');
+    const what = r.winner ? `${cardName(g, r.winner)} won by ${how}` : giver ? `${COLOR_NAME[giver]} scored ¾ by stalemate` : `Draw by ${how}`;
+    detail.textContent = `${kindOf(g)}${what} · ${length} · ${new Date(g.ended).toLocaleDateString()}`;
   } else {
-    const clock = g.players.w.bot || g.players.b.bot ? 'vs Stockfish' : bothTimes(g.times);
-    detail.textContent = `${kind}${clock} · ${moves}, ${COLOR_NAME[g.turn]} to move`;
+    const how = g.local ? 'two players on one device' : g.players.w.bot || g.players.b.bot ? `vs ${modeOf(g.variant).botName}` : bothTimes(g.times);
+    detail.textContent = `${kindOf(g)}${how} · ${length}, ${COLOR_NAME[g.turn]} to move`;
   }
   a.append(who, detail);
   return a;
@@ -1211,7 +1337,6 @@ function card(g, { past = false } = {}) {
 
 // A game waiting for an opponent: like the cards below it, with the starting position seen from the
 // side you'd play, and Play (the whole card plays)
-const START = { chess: chessRules.start(), hex: hexRules.start() };
 function openCard(g) {
   const play = () => go(`${gamePath(g.id, g.variant)}&join=1`);
   const box = document.createElement('div');
@@ -1227,13 +1352,13 @@ function openCard(g) {
   who.append(line);
   const detail = document.createElement('div');
   detail.className = 'gc-detail';
-  detail.textContent = `${g.variant === 'hex' ? 'Hexagonal · ' : ''}You’d play ${COLOR_NAME[g.side]} · ${bothTimes(g.times)}`;
+  detail.textContent = `${kindOf(g)}You’d play ${COLOR_NAME[g.side]} · ${bothTimes(g.times)}`;
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'primary';
   b.textContent = 'Play';
   b.onclick = play;
-  box.append(thumb(g.variant, START[g.variant] || START.chess, g.side), who, detail, b);
+  box.append(thumb(g.variant, modeOf(g.variant).rules.start(), g.side), who, detail, b);
   return box;
 }
 
@@ -1296,25 +1421,21 @@ async function loadPast(fresh = false) {
 }
 $('games-more').onclick = () => loadPast();
 
-// Change game mode: chess here, hexagonal chess on its own page (and more, later)
-const MODES = [
-  { id: 'chess', name: 'Chess', about: 'The usual game, on 64 squares. Play a person or Stockfish.', href: '/', state: chessRules.start() },
-  { id: 'hex', name: 'Hexagonal chess', about: 'Gliński’s game on 91 hexagons, with three bishops each.', href: '/hex', state: hexRules.start() },
-];
+// Change game mode: each mode with a small board; choosing one goes to its home
 function openModes() {
   const list = $('mode-list');
-  list.replaceChildren(...MODES.map(m => {
+  list.replaceChildren(...Object.values(MODES).map(m => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = `mode${m.id === 'chess' ? ' here' : ''}`;
+    b.className = `mode${m === mode ? ' here' : ''}`;
     b.dataset.mode = m.id;
     const text = document.createElement('span');
     text.className = 'mode-text';
-    const n = document.createElement('b'); n.textContent = m.name + (m.id === 'chess' ? ' (now)' : '');
+    const n = document.createElement('b'); n.textContent = m.name + (m === mode ? ' (now)' : '');
     const p = document.createElement('span'); p.textContent = m.about;
     text.append(n, p);
-    b.append(thumb(m.id, m.state), text);
-    b.onclick = () => { if (m.id === 'chess') $('mode-box').close(); else location.assign(m.href); };
+    b.append(thumb(m.id, m.rules.start()), text);
+    b.onclick = () => { $('mode-box').close(); if (m !== mode) go(home(m)); };
     return b;
   }));
   $('mode-box').showModal();
@@ -1326,7 +1447,7 @@ $('mode-close').onclick = () => $('mode-box').close();
 async function offerResume() {
   let games;
   try { games = await myGames(); } catch { return; }
-  games = games.filter(g => g.variant === 'chess' || g.variant === 'hex');
+  games = games.filter(g => MODES[g.variant]);
   if (!games.length || cur) return;
   const list = $('resume-list');
   list.replaceChildren(...games.slice(0, 5).map(g => {
@@ -1335,17 +1456,20 @@ async function offerResume() {
     what.className = 'lg-what';
     const a = document.createElement('div'); a.className = 'lg-who';
     const opp = g.players[otherSide(g.you)];
-    a.textContent = g.status === 'waiting' ? 'Your game, waiting for an opponent' : opp.bot ? `Against Stockfish (level ${opp.level})` : `Against ${opp.name || 'Guest'}`;
+    a.textContent = g.status === 'waiting' ? 'Your game, waiting for an opponent'
+      : g.local ? 'Two players on this device'
+      : opp.bot ? `Against ${modeOf(g.variant).botRef} (${modeOf(g.variant).levelBrief(opp.level)})` : `Against ${opp.name || 'Guest'}`;
     const d = document.createElement('div'); d.className = 'lg-detail';
-    const moves = Math.ceil(g.moves / 2);
-    d.textContent = `${g.variant === 'hex' ? 'Hexagonal · ' : ''}You play ${COLOR_NAME[g.you]} · ${moves} move${moves === 1 ? '' : 's'}${g.status === 'playing' ? `, ${g.turn === g.you ? 'your move' : 'their move'}` : ''}`;
+    const n = Math.ceil(g.moves / 2);
+    const turn = g.local ? `, ${COLOR_NAME[g.turn]} to move` : g.status === 'playing' ? `, ${g.turn === g.you ? 'your move' : 'their move'}` : '';
+    d.textContent = `${kindOf(g)}${g.local ? '' : `You play ${COLOR_NAME[g.you]} · `}${n} move${n === 1 ? '' : 's'}${turn}`;
     what.append(a, d);
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'primary';
     b.textContent = 'Resume';
-    b.onclick = () => { $('resume-box').close(); if (g.variant === 'chess') go(gamePath(g.id, 'chess')); else location.assign(gamePath(g.id, g.variant)); };
-    li.append(thumb(g.variant, g.position, g.you), what, b);
+    b.onclick = () => { $('resume-box').close(); go(gamePath(g.id, g.variant)); };
+    li.append(thumb(g.variant, g.position, g.local ? 'w' : g.you), what, b);
     return li;
   }));
   $('resume-title').textContent = games.length === 1 ? 'Resume your game?' : 'Resume a game?';

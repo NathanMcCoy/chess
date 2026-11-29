@@ -57,7 +57,8 @@ test('making a game checks its settings, and needs a name', () => {
   assert.throws(() => games.create({ variant: 'checkers', color: 'w', times: TEN_FIVE, name }), err(400));
   assert.throws(() => games.create({ color: 'w', times: TEN_FIVE }), err(400, /Names/));
   assert.throws(() => games.create({ against: 'bot', level: 11, name }), err(400, /levels/));
-  assert.throws(() => games.create({ against: 'bot', variant: 'hex', name }), err(400, /only plays chess/));
+  assert.throws(() => games.create({ against: 'bot', variant: 'hex', level: 4, name }), err(400, /The bot’s levels are 1 to 3/));
+  assert.throws(() => games.create({ against: 'bot', variant: 'hex', start: 'x', name }), err(400, /usual position/), 'no chosen positions on the site');
   assert.throws(() => games.create({ against: 'robot', name }), err(400));
 });
 
@@ -254,7 +255,7 @@ test('against Stockfish: taking back goes to before your last move', () => {
   assert.deepEqual(games.undo(id, seat).moves, ['e2e4', 'e7e5'], 'your move, when Stockfish hasn’t replied yet');
   const people = started();
   people.games.move(people.id, people.w, 'e2e4');
-  assert.throws(() => people.games.undo(people.id, people.w), err(409, /Stockfish/), 'not between people');
+  assert.throws(() => people.games.undo(people.id, people.w), err(409, /against the bot/), 'not between people');
 });
 
 test('against Stockfish: leaving calls it off at any point, and the evaluation bar is off unless asked', () => {
@@ -515,5 +516,51 @@ test('schema step 6: the accounts go, and old games keep their players’ names'
     { id: 'guests', w_name: 'Guest', b_name: 'Guest', ended: null, active: 9, moves: '["e2e4"]' },
     { id: 'withacct', w_name: 'Nathan', b_name: 'Guest', ended: 9, active: 9, moves: '["e2e4"]' },
   ]);
-  assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 6);
+  assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 7);
+});
+
+test('hexagonal chess against its own bot: levels 1 to 3, named for it, kept like a Stockfish game', () => {
+  const { games } = setup();
+  const g = games.create({ variant: 'hex', against: 'bot', color: 'w', level: 2, name: 'Ann' });
+  const v = games.get(g.id, g.seat);
+  assert.equal(v.status, 'playing');
+  assert.equal(v.variant, 'hex');
+  assert.deepEqual(v.players.b, { name: 'The bot', bot: true, level: 2, joined: true });
+  games.move(g.id, g.seat, 'f5f6');
+  games.move(g.id, g.seat, 'e7e6');   // the page sends the bot's move too
+  assert.equal(games.undo(g.id, g.seat).moves.length, 0, 'Take back: your move and its reply');
+});
+
+test('two players on one device: one seat plays both sides, takes back one move, the side to move resigns', () => {
+  const { games } = setup();
+  const g = games.create({ variant: 'hex', against: 'local', color: 'b', times: { w: { minutes: 5, increment: 0 }, b: { minutes: 5, increment: 0 } }, name: 'Ann' });
+  let v = games.get(g.id, g.seat);
+  assert.equal(v.status, 'playing');
+  assert.equal(v.local, true);
+  assert.equal(v.you, 'w', 'White at the bottom first');
+  assert.equal(v.times, null, 'no clock');
+  assert.deepEqual([v.players.w.name, v.players.b.name], ['Ann', 'Ann']);
+  games.move(g.id, g.seat, 'f5f6');
+  v = games.move(g.id, g.seat, 'e7e6');
+  assert.equal(v.moves.length, 2, 'both sides’ moves from the one seat');
+  assert.deepEqual(games.undo(g.id, g.seat).moves, ['f5f6'], 'Take back: just the last move');
+  v = games.resign(g.id, g.seat);
+  assert.deepEqual(v.result, { winner: 'w', reason: 'resign' }, 'Black was to move, and resigned');
+  assert.throws(() => games.rematch(g.id, g.seat, { color: 'w', name: 'Ann' }), err(409, /one device/));
+  const d = games.create({ against: 'local', name: 'Ann' });
+  assert.deepEqual(games.offerDraw(d.id, d.seat).result, { winner: null, reason: 'agreement' }, 'a draw is agreed at once');
+  const a = games.create({ against: 'local', name: 'Ann' });
+  for (const m of ['e2e4', 'e7e5', 'g1f3']) games.move(a.id, a.seat, m);
+  assert.equal(games.abort(a.id, a.seat).status, 'aborted', 'and it can be called off at any point');
+});
+
+test('the browser tests may start a game from a chosen position; it must be a real one', () => {
+  const db = openDb(join(dir, `db${++n}`));
+  dbs.push(db);
+  const games = makeGames(db, { startFrom: true });
+  all.push(games);
+  const fen = '4k3/8/8/8/8/8/8/4K2R w K - 0 1';
+  const g = games.create({ against: 'local', start: fen, name: 'Ann' });
+  assert.equal(games.get(g.id, g.seat).start, fen);
+  assert.throws(() => games.create({ against: 'local', start: 'nonsense', name: 'Ann' }), err(400, /position/));
 });

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Chess · pacificfish</title>
-  <meta name="description" content="Play chess against a friend, anyone online, or Stockfish at ten strengths. Watch games being played and review past ones.">
+  <meta name="description" content="Play chess or Gliński's hexagonal chess against a friend, anyone online, or a bot. Watch games being played and review past ones.">
   <meta name="theme-color" content="#0d2a3a">
   <!-- The icon (made by tools/build-icons.mjs from favicon.svg) -->
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
@@ -19,13 +19,13 @@
 </head>
 <body>
   <header class="top">
-    <a class="brand" href="/" data-nav>pacificfish <span>chess</span></a>
+    <a class="brand" href="/" data-nav data-place="">pacificfish <span>chess</span></a>
     <!-- The four places to go, on every page but the home page (which shows them big) -->
     <nav class="menu" id="menu" aria-label="Chess" hidden>
-      <a href="/#new" data-nav data-view="new">New game</a>
-      <a href="/#live" data-nav data-view="live">Live games</a>
-      <a href="/#past" data-nav data-view="past">Past games</a>
-      <button type="button" class="mode-open"><span class="wide-only">Mode: </span>Chess</button>
+      <a href="/#new" data-nav data-place="#new" data-view="new">New game</a>
+      <a href="/#live" data-nav data-place="#live" data-view="live">Live games</a>
+      <a href="/#past" data-nav data-place="#past" data-view="past">Past games</a>
+      <button type="button" class="mode-open"><span class="wide-only">Mode: <span id="mode-label">Chess</span></span><span class="narrow-only" id="mode-short">Chess</span></button>
     </nav>
     <div class="top-right">
       <button type="button" id="name-chip" class="name-chip" hidden></button>
@@ -34,25 +34,26 @@
 
   <!-- Home: the four places -->
   <main id="v-home" class="view home" hidden>
-    <h1 class="home-title">Chess</h1>
+    <h1 class="home-title" id="home-title">Chess</h1>
     <div class="tiles">
-      <a class="tile primary" href="/#new" data-nav><b>New game</b><span>Play a person, or Stockfish</span></a>
-      <a class="tile" href="/#live" data-nav><b>Live games</b><span>Join a game someone’s waiting to play, or watch one being played</span></a>
-      <a class="tile" href="/#past" data-nav><b>Past games</b><span>Replay and review finished games</span></a>
+      <a class="tile primary" href="/#new" data-nav data-place="#new"><b>New game</b><span id="tile-new-sub">Play a person, Stockfish, or two players here</span></a>
+      <a class="tile" href="/#live" data-nav data-place="#live"><b>Live games</b><span>Join a game someone’s waiting to play, or watch one being played</span></a>
+      <a class="tile" href="/#past" data-nav data-place="#past"><b>Past games</b><span>Replay and review finished games</span></a>
       <button type="button" class="tile mode-open"><b>Change game mode</b><span id="mode-now">Now: Chess</span></button>
     </div>
   </main>
 
   <!-- New game -->
   <main id="v-new" class="view page" hidden>
-    <h1>New game</h1>
+    <h1 id="ng-title">New game</h1>
     <form id="new-form" class="new-form" novalidate>
       <fieldset class="seg" id="ng-against">
         <legend>Play against</legend>
         <label><input type="radio" name="against" value="person" checked><span>A person</span></label>
-        <label><input type="radio" name="against" value="bot"><span>Stockfish</span></label>
+        <label><input type="radio" name="against" value="bot"><span id="ng-bot-name">Stockfish</span></label>
+        <label><input type="radio" name="against" value="local"><span>Two players here</span></label>
       </fieldset>
-      <fieldset class="seg">
+      <fieldset class="seg" id="ng-side">
         <legend>Play as</legend>
         <label><input type="radio" name="side" value="w" checked><span>White</span></label>
         <label><input type="radio" name="side" value="b"><span>Black</span></label>
@@ -82,9 +83,12 @@
         <p class="fr-help">Your game goes in Live games for anyone to join, and you get a link to send a friend.</p>
       </div>
       <div id="ng-bot" hidden>
-        <label class="level">Stockfish level <output id="level-name"></output>
+        <label class="level" id="ng-level-label">Stockfish level <output id="level-name"></output>
           <input type="range" id="level" name="level" min="1" max="10" step="1" value="3">
         </label>
+      </div>
+      <p id="ng-local" class="fr-help" hidden>Both sides take turns on this device. There’s no clock, and you can take back moves.</p>
+      <div id="ng-eval-row" hidden>
         <label class="switch"><input type="checkbox" id="ng-eval"><span>Show the evaluation bar while playing</span></label>
       </div>
       <p id="ng-error" class="acc-error" role="alert"></p>
@@ -99,7 +103,7 @@
       <h2 id="live-open-title" class="list-title">Waiting for an opponent</h2>
       <p class="lead">Press Play to join one.</p>
       <div id="live-open" class="grid"></div>
-      <p id="live-none" class="lobby-none">Nobody’s waiting for an opponent right now. <a href="/#new" data-nav>Start a game</a> and it’ll show here for others to join.</p>
+      <p id="live-none" class="lobby-none">Nobody’s waiting for an opponent right now. <a href="/#new" data-nav data-place="#new">Start a game</a> and it’ll show here for others to join.</p>
       <p id="live-mine" class="lobby-none" hidden></p>
     </section>
     <section id="games-live" aria-labelledby="games-live-title">
@@ -130,6 +134,7 @@
       <div class="board-box">
         <div id="evalbar" class="evalbar" hidden aria-label="Evaluation"><div class="fill"></div><span class="score"></span></div>
         <div id="board" class="board"></div>
+        <div id="hexboard" hidden></div>
         <div id="gameover" class="gameover" hidden>
           <div class="go-card" role="dialog" aria-labelledby="go-title" aria-describedby="go-reason">
             <p class="go-score" id="go-score"></p>
@@ -218,7 +223,17 @@
         <button type="button" id="flip">Flip board</button>
         <button type="button" id="download">Download PGN</button>
       </div>
+      <label class="switch" id="auto-turn-row" hidden><input type="checkbox" id="auto-turn"><span>Turn the board to whoever’s move it is</span></label>
       <p class="hint">Right-click and drag to draw an arrow, right-click a square to circle it. Hold Shift, Ctrl or Alt for other colours. Click the board to clear them.</p>
+      <details class="hex-rules" id="hex-rules" hidden>
+        <summary>How Gliński’s hexagonal chess differs</summary>
+        <ul>
+          <li>Rooks move straight out through a cell’s six sides; bishops through its six corners, so each side has three bishops, one for each colour of cell.</li>
+          <li>The queen does both, the king one step either way, and the knight jumps to the 12 nearest cells that aren’t on one of the queen’s lines.</li>
+          <li>Pawns move straight up the file and capture one cell forward at 60°. From their starting cells they may move two. They promote on the last cell of their file.</li>
+          <li>There’s no castling. Stalemate isn’t an even draw: the side that gives it scores ¾, the other ¼.</li>
+        </ul>
+      </details>
     </aside>
   </main>
 
@@ -285,7 +300,7 @@
   </dialog>
 
   <footer class="foot">
-    Games are kept on the server for three months, under the name you chose. Stockfish runs in your browser.
+    Games are kept on the server for three months, under the name you chose. The bots (Stockfish, and the site’s own for hexagonal chess) run in your browser.
     <a href="https://github.com/NathanMcCoy/chess">Source</a> (GPL-3.0)
   </footer>
 
