@@ -598,8 +598,7 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await move(maker, 'e2', 'e4', touch);
   await waitMoves(seeker, 1, 'e4 reaching the seeker');
 
-  // The third person, still on Live games, presses Refresh and finds it under Being played
-  await viewer2.locator('#games-refresh').click();
+  // The third person, still on Live games, sees it appear under Being played by itself
   const live = viewer2.locator(`#games-live-grid .game-card[data-id="${lid}"]`);
   await live.waitFor();
   const lt = (await live.innerText()).replace(/\s+/g, ' ').trim();

@@ -1171,7 +1171,7 @@ function showLive() {
   $('live-none').hidden = true;
   leaving.push(followLobby(show));
   $('live-error').textContent = '';
-  loadLive();   // and the games being played, to watch
+  leaving.push(pollLive());   // and the games being played, to watch, checked again and again while the page is open
 }
 
 // Games in lists: being played (in Live games, a picture of each as it was when the page opened), and past games
@@ -1217,16 +1217,42 @@ async function showPast() {
   pastNext = null;
   return loadPast(true);
 }
-let liveLoad = 0;
+let liveLoad = 0, liveShown = null;
 async function loadLive() {
   const mine = ++liveLoad;
-  $('games-live-none').hidden = true;
   try {
     const { games } = await liveGames();
     if (mine !== liveLoad) return;
+    $('live-error').textContent = '';
+    // Redrawn only when something changed, so the pictures don't flicker on every check
+    const now = JSON.stringify(games.map(g => [g.id, g.position, g.moves, g.status]));
+    if (now === liveShown) return;
+    liveShown = now;
     $('games-live-grid').replaceChildren(...games.map(g => card(g)));
-    $('games-live-none').hidden = $('games-live-grid').children.length > 0;
+    $('games-live-none').hidden = games.length > 0;
   } catch (e) { $('live-error').textContent = `Couldn’t load the games being played: ${e.message}`; }
+}
+
+// Being played, checked again while Live games is open: often at first, less often the longer the
+// page is left open (every 5 s for 2 minutes, every 15 s up to 10 minutes, then once a minute).
+// Nothing while the tab is in the background; a check straight away when it comes back.
+const LIVE_POLL = [[2 * 60_000, 5_000], [10 * 60_000, 15_000], [Infinity, 60_000]];
+function pollLive() {
+  const opened = Date.now();
+  let timer = null;
+  liveShown = null;
+  $('games-live-none').hidden = true;
+  const next = () => {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    const open = Date.now() - opened;
+    timer = setTimeout(tick, LIVE_POLL.find(([upTo]) => open < upTo)[1]);
+  };
+  const tick = () => loadLive().finally(next);
+  const seen = () => { if (!document.hidden) tick(); else clearTimeout(timer); };
+  document.addEventListener('visibilitychange', seen);
+  tick();
+  return () => { clearTimeout(timer); liveLoad++; document.removeEventListener('visibilitychange', seen); };
 }
 async function loadPast(fresh = false) {
   const mine = fresh ? ++pastLoad : pastLoad;
@@ -1240,7 +1266,6 @@ async function loadPast(fresh = false) {
     $('games-past-none').hidden = $('games-past-grid').children.length > 0;
   } catch (e) { $('games-error').textContent = `Couldn’t load the games: ${e.message}`; }
 }
-$('games-refresh').onclick = loadLive;
 $('games-more').onclick = () => loadPast();
 
 // Change game mode: chess here, hexagonal chess on its own page (and more, later)
