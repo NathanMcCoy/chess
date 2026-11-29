@@ -1,4 +1,4 @@
-// The variants the site plays. Everything shared (accounts, games, challenge links, the live games
+// The variants the site plays. Everything shared (games, challenge links, the live games
 // list, saved games) goes through this interface and stores the variant's id with each game, so a
 // new variant is a new module here, not a change everywhere else. Gliński's hexagonal chess comes
 // (hex.js) has its rules here; its board comes next. Nothing shared may assume 8 files, 64 squares

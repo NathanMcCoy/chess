@@ -1,4 +1,4 @@
-// The chess site's server: serves site/, answers /healthz, and runs the accounts API (/api/, in
+// The chess site's server: serves site/, answers /healthz, and runs the games API (/api/, in
 // api.mjs) with its data in DATA_DIR. Node's own modules only.
 //   node server/server.mjs              listens on PORT (default 3000), data in DATA_DIR
 //   node server/server.mjs --port 8090  for trying the site on this PC (npm run serve): data in .data/
@@ -46,17 +46,16 @@ export function handle(req, res, api) {
   // starting with // as another host, so "//" became a 400.) file() keeps it inside site/.
   try { path = decodeURIComponent(req.url.split('?')[0]); } catch { return send(res, 400, 'text/plain', 'Bad request'); }
   if (path === '/healthz') return send(res, 200, 'application/json', JSON.stringify({ ok: true }), { 'Cache-Control': 'no-store' });
-  if (path.startsWith('/api/') && api) return api(req, res, path);
+  if (path.startsWith('/api/') && api) return api(req, res, path, new URLSearchParams(req.url.split('?')[1] || ''));
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
   return file(req, res, path);
 }
 
 // Starts listening; port 0 picks a free one (the tests do). Resolves with the http.Server. Without
-// a dataDir there are no accounts: /api/ answers 503. secureCookies: the session cookie is sent
-// over HTTPS only (Cloudflare's, in front of the server); off only for trying it on this PC.
-export function start({ port = 3000, host = '0.0.0.0', dataDir = null, secureCookies = true } = {}) {
+// a dataDir there are no games: /api/ answers 503.
+export function start({ port = 3000, host = '0.0.0.0', dataDir = null } = {}) {
   const db = dataDir ? openDb(dataDir) : null;
-  const api = makeApi({ db, secureCookies });
+  const api = makeApi({ db });
   const server = createServer((req, res) => {
     Promise.resolve(handle(req, res, api)).catch(() => { if (!res.headersSent) send(res, 500, 'text/plain', 'Something went wrong'); });
   });
@@ -71,7 +70,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv
   const host = flag > 0 ? '127.0.0.1' : '0.0.0.0';   // on this PC, only this PC; in the container, its own network
   const local = flag > 0;
   const dataDir = process.env.DATA_DIR || (local ? fileURLToPath(new URL('../.data/', import.meta.url)) : null);
-  const server = await start({ port, host, dataDir, secureCookies: !local });
+  const server = await start({ port, host, dataDir });
   console.log(`Chess on http://${host === '0.0.0.0' ? 'localhost' : host}:${server.address().port}/`);
   const stop = () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 5000).unref(); };
   process.on('SIGTERM', stop);

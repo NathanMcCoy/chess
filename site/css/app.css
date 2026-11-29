@@ -43,41 +43,6 @@ body {
 button { font: inherit; color: inherit; }
 
 .top { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-/* The bar keeps a button's height from the start: "Sign in" only appears once the server has said
-   you're signed out, and over the internet that's after the board is drawn. Without the room kept,
-   the header grew 8 px then and moved the board under chessground, which places taps by where the
-   board was (found by the live tests, Nov 6) */
-.account-bar { display: flex; align-items: center; gap: 8px; min-height: calc(1.45em + 14px); }
-.account-bar button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
-.account-bar button[hidden] { display: none; }
-.acc-who { font-weight: 700; color: var(--accent); }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-
-/* The account box: tabs, name, the small board for the secret opening, and the strength meter */
-/* Anchored near the top, not centred: the box grows downwards as the meter and messages fill in,
-   so the board never moves under your finger */
-.account { width: min(420px, calc(100vw - 32px)); margin: 3vh auto auto; max-height: 94vh; overflow-y: auto; }
-.acc-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
-.acc-tabs button { border-radius: 8px; padding: 8px; }
-.acc-tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
-.acc-field { display: grid; gap: 4px; color: var(--muted); margin-bottom: 8px; }
-.acc-field input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
-.acc-step { margin: 4px 0 8px; font-size: 0.92rem; min-height: 4.2em; }   /* the same height for every step, so the board below doesn't move */
-.acc-board { width: min(280px, 100%); aspect-ratio: 1; margin: 0 auto; }
-.acc-board.cg-wrap { width: min(280px, 100%); height: auto; }
-.acc-moves { margin: 6px 0; min-height: 1.4em; text-align: center; color: var(--muted); font-size: 0.9rem; }
-.acc-pad { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-bottom: 8px; }
-.acc-pad button[hidden] { display: none; }
-.acc-error { margin: 0 0 8px; color: var(--danger); min-height: 1.2em; font-size: 0.9rem; }
-.meter[hidden] { display: none; }
-.meter { min-height: 3.6em; }   /* its room is kept while the book loads, so nothing below it jumps either */
-.meter .bar { height: 6px; border-radius: 3px; background: var(--bg); overflow: hidden; }
-.meter .bar span { display: block; height: 100%; width: 0; transition: width 0.2s, background 0.2s; }
-.meter[data-level="weak"] .bar span { width: 25%; background: var(--r-blunder); }
-.meter[data-level="fair"] .bar span { width: 50%; background: var(--r-inaccuracy); }
-.meter[data-level="good"] .bar span { width: 75%; background: var(--r-excellent); }
-.meter[data-level="strong"] .bar span { width: 100%; background: var(--r-best); }
-.meter p { margin: 6px 0 4px; font-size: 0.88rem; color: var(--muted); }
 .brand { color: var(--text); text-decoration: none; font-weight: 800; font-size: 1.25rem; letter-spacing: -0.01em; }
 .brand span { color: var(--accent); font-weight: 600; }
 
@@ -94,7 +59,7 @@ button { font: inherit; color: inherit; }
 .board-box { position: relative; display: flex; gap: 6px; }
 /* The board is square and as big as fits: the screen's width on phones, its height on computers,
    less the evaluation bar's room while reviewing */
-.board, .board.cg-wrap { width: calc(min(calc(100vw - 32px), calc(100vh - 170px), 720px) - var(--bar)); aspect-ratio: 1; height: auto; }
+.board, .board.cg-wrap { width: calc(min(calc(100vw - 32px), calc(100vh - 225px), 720px) - var(--bar)); aspect-ratio: 1; height: auto; }
 
 /* The evaluation bar: White's share from the bottom (from the top when the board is turned round) */
 .evalbar {
@@ -425,3 +390,141 @@ body.reviewing #auto-turn-row, body.reviewing #bot-row, body.reviewing .hex-rule
 @media (max-width: 760px) {
   .hexboard { width: calc(min(calc(100vw - 32px), 680px) - var(--bar)); }
 }
+
+/* --- The places: the menu, home, New game, Live games, View games (Nov 28) --- */
+.view[hidden] { display: none !important; }
+.acc-error { margin: 0 0 8px; color: var(--danger); min-height: 1.2em; font-size: 0.9rem; }
+.top-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
+/* Your name, top right: click to change it. Its room is kept from the start, so nothing moves when it appears. */
+.name-chip {
+  min-height: calc(1.45em + 14px); max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; cursor: pointer;
+  font-weight: 700; color: var(--accent);
+}
+.name-chip[hidden] { display: inline-block; visibility: hidden; }
+.name-chip:hover { border-color: var(--muted); }
+.name-box .name-field { display: grid; gap: 4px; color: var(--muted); margin-bottom: 8px; }
+.name-box input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; }
+.name-box button[hidden] { display: none; }
+
+.menu { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; justify-content: center; }
+.menu[hidden] { display: none; }
+.menu a, .menu button {
+  color: var(--text); text-decoration: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 7px 14px; font-weight: 600; cursor: pointer;
+}
+.menu a:hover, .menu button:hover { border-color: var(--muted); }
+.menu a.here { background: var(--panel-2); border-color: var(--accent); color: var(--accent); }
+
+.home { flex: 1; width: min(720px, 100%); margin: 0 auto; padding: 8px 16px 24px; }
+.home-title { margin: 8px 0 18px; font-size: 1.6rem; }
+.tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.tile {
+  display: grid; gap: 4px; align-content: start; text-align: left; min-height: 110px; padding: 18px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; color: var(--text); text-decoration: none; cursor: pointer;
+}
+.tile:hover { border-color: var(--muted); }
+.tile b { font-size: 1.2rem; }
+.tile span { color: var(--muted); font-size: 0.92rem; }
+.tile.primary { background: var(--accent); border-color: var(--accent); }
+.tile.primary b, .tile.primary span { color: var(--accent-text); }
+
+.page { flex: 1; width: min(560px, 100%); margin: 0 auto; padding: 0 16px 24px; }
+.page.wide { width: min(1100px, 100%); }
+.page h1 { margin: 4px 0 12px; font-size: 1.4rem; }
+.lead { color: var(--muted); margin: 0 0 12px; }
+
+/* Choices drawn as a row of buttons (radio buttons underneath) */
+.seg { border: 0; padding: 0; margin: 0 0 16px; display: flex; flex-wrap: wrap; gap: 6px; }
+.seg legend { color: var(--muted); margin-bottom: 6px; padding: 0; width: 100%; }
+.seg label { position: relative; }
+.seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.seg span { display: block; padding: 8px 14px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line); font-weight: 600; }
+.seg input:checked + span { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.new-form { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+.new-form [hidden] { display: none; }
+.new-form .fr-times { margin-bottom: 12px; }
+button.big { width: 100%; padding: 12px; font-size: 1.1rem; border-radius: 10px; cursor: pointer; border: 1px solid var(--accent); }
+.switch { display: flex; align-items: center; gap: 8px; color: var(--text); margin: 4px 0 12px; cursor: pointer; }
+.switch input { width: 18px; height: 18px; accent-color: var(--accent); }
+
+.tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.tabs a { padding: 8px 14px; color: var(--muted); text-decoration: none; font-weight: 700; border-bottom: 3px solid transparent; margin-bottom: -1px; }
+.tabs a[aria-selected="true"] { color: var(--accent); border-color: var(--accent); }
+.list-head { display: flex; gap: 10px; align-items: start; justify-content: space-between; }
+.list-head .lead { flex: 1; }
+.page button:not(.big):not(.primary), .list-head button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+.page .lobby-list button.primary { border-radius: 8px; padding: 7px 14px; cursor: pointer; border: 1px solid var(--accent); }
+#games-more { margin: 14px auto 0; display: block; }
+#games-more[hidden] { display: none; }
+.page section[hidden] { display: none; }
+
+/* A game in a list: a small picture of the position, who's playing, how it stands */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.game-card {
+  display: grid; gap: 6px; align-content: start; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  color: var(--text); text-decoration: none; min-width: 0;
+}
+.game-card:hover { border-color: var(--muted); }
+.gc-who { display: grid; gap: 1px; font-weight: 700; min-width: 0; }
+.gc-side { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gc-side::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; border: 1px solid var(--muted); }
+.gc-side.w::before { background: #eef3f5; }
+.gc-side.b::before { background: #1d2a31; }
+.gc-side.won::after { content: " ★"; color: var(--accent); }
+.gc-detail { color: var(--muted); font-size: 0.82rem; }
+
+.thumb { position: relative; width: 100%; border-radius: 6px; overflow: hidden; }
+.thumb-chess { aspect-ratio: 1; background: var(--light-sq); }
+.thumb-hex { aspect-ratio: 17.2 / 19.2; }
+.thumb-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.thumb-dark { fill: var(--dark-sq); }
+.thumb-hex .c0 { fill: var(--light-sq); }
+.thumb-hex .c1 { fill: #b2c5cf; }
+.thumb-hex .c2 { fill: var(--dark-sq); }
+.thumb .thumb-pieces { position: absolute; inset: 0; }
+.thumb .thumb-pieces piece { position: absolute; background-size: cover; pointer-events: none; }
+
+/* The game-mode box: each mode with a small board */
+.mode-box { width: min(460px, calc(100vw - 32px)); }
+.mode-list { display: grid; gap: 10px; margin-bottom: 12px; }
+.box button.mode { display: grid; grid-template-columns: 92px 1fr; gap: 12px; align-items: center; text-align: left; padding: 10px; border-radius: 12px; }
+.box button.mode.here { border-color: var(--accent); }
+.mode-text { display: grid; gap: 3px; }
+.mode-text span { color: var(--muted); font-size: 0.88rem; }
+.resume-box { width: min(460px, calc(100vw - 32px)); }
+.resume-box .lobby-list { margin-bottom: 12px; }
+.resume-box .lobby-list li { gap: 10px; }
+.resume-box .thumb { width: 56px; flex: none; }
+
+/* In a game: watching switches, a line you're trying in the review, moves in the top lines */
+.watch-box { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.watch-box[hidden] { display: none; }
+.watch-box .switch { margin: 0; }
+.rv-explore { background: var(--bg); border-radius: 8px; padding: 6px 8px; display: grid; gap: 4px; }
+.rv-explore[hidden] { display: none; }
+.rv-explore-head { margin: 0; display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 0.85rem; }
+.rv-explore-head button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+.rv-explore-moves { margin: 0; font-size: 0.9rem; }
+.rv-explore-moves button, .pv-move { background: none; border: 0; padding: 1px 3px; border-radius: 4px; font-weight: 600; cursor: pointer; }
+.rv-explore-moves button.current { background: var(--accent); color: var(--accent-text); }
+.pv-move:hover:not(:disabled) { background: var(--panel-2); }
+.pv-move:disabled { opacity: 1; cursor: default; font-weight: 500; }
+.rv-lines[hidden] { display: none; }
+.moves button.branch { box-shadow: inset 0 0 0 2px var(--accent); }
+body.no-game #v-game .play, body.no-game #v-game .panel > :not(#status) { display: none; }
+.actions button[hidden] { display: none; }
+
+@media (max-width: 520px) {
+  .tiles { grid-template-columns: minmax(0, 1fr); }
+  .tile { min-height: 0; padding: 14px 16px; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .menu { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .menu a, .menu button { padding: 6px 2px; font-size: 0.82rem; text-align: center; white-space: nowrap; }
+  .menu .mode-open .wide-only { display: none; }
+}
+/* In the side panel, only the move list gives up room when it's short of it (the top lines kept
+   shrinking under their own rows and spilling over the list) */
+.panel > * { flex-shrink: 0; }
+.panel > .moves { flex-shrink: 1; }

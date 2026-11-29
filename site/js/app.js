@@ -1,100 +1,67 @@
-// The game: chess.js knows the rules, chessground draws the board, Stockfish (engine.js) plays the
-// other side. The game is saved in this browser after every move, so a reload carries on.
+// The chess page: four places to go (New game, Live games, View games, and the game mode), and the
+// game itself. Every game is kept by the server (online.js talks to it), against Stockfish too:
+// Stockfish (engine.js) runs in this browser and its moves are sent like the player's, so anyone can
+// watch, and a closed tab can carry on. chess.js knows the rules, chessground draws the board.
+//
+// Where you are is in the address: / (home), /#new, /#live, /#games, /#games/past, and /?g=<id> for
+// a game (being played, watched, or finished and reviewed).
 import { Chess } from '../vendor/chess.js';
 import { Chessground } from '../vendor/chessground.js';
 import { Engine, LEVELS } from './engine.js';
 import { RATING, RATINGS, rate, accuracy, whiteChance, evalText } from './review.js';
-import { initAccounts } from './account.js';
-import { getGame, joinGame, act, follow, clockText, timeText, askForGame, createGame, openLobby, gamePath, rematchButtons } from './online.js';
+import {
+  getGame, joinGame, act, follow, clockText, timeText, bothTimes, createGame, gamePath, rematchButtons,
+  followLobby, lobbyRow, myGames, liveGames, pastGames, allSeats, seatFor,
+} from './online.js';
+import { nameChip, ensureName, currentName, onName } from './name.js';
+import { thumb } from './boards/thumb.js';
+import chessRules from './variants/chess.js';
+import hexRules from './variants/hex.js';
 
 const $ = id => document.getElementById(id);
-const SAVE = 'chess.game.v1';
 const COLOR = { w: 'white', b: 'black' };
+const COLOR_NAME = { w: 'White', b: 'Black' };
 const SYMBOL = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛' };
 const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9 };
 const MIN_THINK_MS = 350;   // even an instant reply waits this long, so you see your own move land
+const REVIEWS = 'chess.reviews.v1';   // game id -> its analysis, kept in this browser (the newest 30)
+const PREFS = 'chess.prefs.v1';       // the New game choices, and the watching switches
+const otherSide = c => (c === 'w' ? 'b' : 'w');
+const store = {
+  get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private browsing: forgotten on reload */ } },
+};
+let prefs = store.get(PREFS, {});
+const savePrefs = () => store.set(PREFS, prefs);
 
-let game = new Chess();     // the game as played so far
-let player = 'w';           // the side you play
-let level = 3;              // 1 to 10
-let result = null;          // { score: '1-0' | '0-1' | '1/2-1/2', text } once the game is over
+// --- The game on screen ------------------------------------------------------------------------
+let cur = null;             // the game open: { id, you ('w' | 'b' | null: watching), view (the server's), at, stop, problem }
+let game = new Chess();     // its moves, as played so far
+let startFen = game.fen();
 let view = null;            // how many moves are shown while looking back; null = the latest
 let orientation = 'white';
-let busy = false;           // Stockfish is thinking
+let result = null;          // { score, winner, reason, text } once the game is over
+let busy = false;           // Stockfish is thinking of its move
 let request = 0;            // numbers each request, so an answer that arrives too late is ignored
 let engineError = null;
-let cardClosed = false;     // the result card was closed with "View the board" (it comes back on reload)
-let review = null;          // { key, positions: [{ score, best, turn, legal }] }: the finished game analysed, saved with it
+let cardClosed = false;     // the result card was closed with "View the board"
+let review = null;          // { key, positions: [{ score, best, turn, legal }] }: the finished game analysed
 let reviewing = false;      // the review is on screen
+let explore = null;         // in the review, a line you're trying: { from: ply, moves: [{ uci, san, fen }], at }
 let analysing = 0;          // numbers each analysis run, so leaving the review stops it
-let analyst = null;         // a second, full-strength Stockfish just for the review, started when first needed
+let analyst = null;         // a full-strength Stockfish just for the review, started when first needed
 let reviewError = null;
-let liner = null;           // a third Stockfish for the top lines of the position on the board, started when first needed
-let lineRequest = 0;        // numbers each request, so lines that arrive for a position you've left are ignored
+let liner = null;           // another for the top lines of the position on the board
+let lineRequest = 0;
 let lineState = { fen: null, lines: [], depth: 0 };
-let accounts = null;        // signing in, and keeping your game in your account (account.js)
-let online = null;          // a game against a person, while one is open: { id, you, view, at, stop, problem }
-let evalBar = false;        // your game against Stockfish shows the evaluation bar while playing (New game box)
+let notice = null;          // a one-off message for the status line
+let pending = 0;            // your moves sent and not answered yet
+let outbox = Promise.resolve();
+let clockTimer = null, presenceTimer = null;
 
-// --- Saving in this browser (and, when signed in, in your account: account.js) ----------------
-function load() {
-  try {
-    return loadFrom(JSON.parse(localStorage.getItem(SAVE) || 'null'));
-  } catch {
-    return false;   // nothing saved, or it can't be read: start a fresh game
-  }
-}
+const engine = new Engine();
+engine.ready.catch(e => { engineError = e.message || String(e); if (cur) render(); });
 
-// A saved game (from this browser or from your account) into play. False if it isn't one.
-function loadFrom(saved) {
-  try {
-    if (!saved || typeof saved.pgn !== 'string' || (saved.variant && saved.variant !== 'chess')) return false;
-    const g = new Chess();
-    g.loadPgn(saved.pgn);
-    game = g;
-    player = saved.player === 'b' ? 'b' : 'w';
-    level = Math.min(10, Math.max(1, Number(saved.level) || 3));
-    evalBar = saved.evalBar === true;
-    orientation = saved.orientation === 'black' ? 'black' : saved.orientation === 'white' ? 'white' : COLOR[player];
-    result = saved.result && saved.result.score ? saved.result : null;
-    // Games saved before results recorded a winner: work it out from the score
-    if (result && !('winner' in result)) result.winner = { '1-0': 'w', '0-1': 'b' }[result.score] || null;
-    // An analysis is kept only if it is of this very game
-    review = saved.review && saved.review.key === gameKey() && Array.isArray(saved.review.positions) ? saved.review : null;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// The game as it's saved. `variant` says which rules it's played by (saves from before it existed
-// are chess); the hexagonal variant will save its own kind.
-const saved = () => ({ variant: 'chess', pgn: game.pgn(), player, level, orientation, result, review, evalBar });
-
-function save() {
-  if (online) return;   // a game against a person is kept by the server; your Stockfish game stays as it was
-  try {
-    localStorage.setItem(SAVE, JSON.stringify(saved()));
-  } catch { /* private browsing or storage full: the game still works, it just won't survive a reload */ }
-  accounts?.saved();   // and to your account, if you're signed in
-}
-
-// Your account's copy of the game, replacing the one in play (signing in on another device)
-function useSaved(data) {
-  // In a game against a person: keep your account's Stockfish game for later, don't switch to it
-  if (online) { try { localStorage.setItem(SAVE, JSON.stringify(data)); } catch { /* as above */ } return true; }
-  stopEngine();
-  dropReview();
-  if (!loadFrom(data)) return false;
-  view = null;
-  cardClosed = false;
-  try { localStorage.setItem(SAVE, JSON.stringify(saved())); } catch { /* as above */ }
-  render();
-  if (!result && game.turn() !== player) engineMove();
-  return true;
-}
-
-// --- The board -------------------------------------------------------------------------------
 const board = Chessground($('board'), {
   orientation,
   coordinates: true,
@@ -108,45 +75,83 @@ const board = Chessground($('board'), {
   drawable: { enabled: true, visible: true, eraseOnClick: true },
 });
 
-const startFen = () => game.getHeaders().FEN || new Chess().fen();
-const gameKey = () => `${startFen()}|${game.history().join(' ')}`;
+const uciOf = m => m.from + m.to + (m.promotion || '');
+const gameKey = () => `${startFen}|${game.history().join(' ')}`;
 const legalMoves = pos => {
   const dests = new Map();
   for (const m of pos.moves({ verbose: true })) dests.set(m.from, [...(dests.get(m.from) || []), m.to]);
   return dests;
 };
+const isBot = () => !!cur?.view.bot;
+const playing = () => !!cur && cur.view.status === 'playing';
+const level = () => cur?.view.level || 3;
+
+// Who a side is: the name they chose ("(you)" after yours), or Stockfish and its level
+function sideName(c, short = false) {
+  if (!cur) return COLOR_NAME[c];
+  const p = cur.view.players[c];
+  if (p.bot) return short ? 'Stockfish' : `Stockfish · level ${p.level}, ${LEVELS[p.level - 1].name}`;
+  if (!p.joined) return cur.you ? 'Waiting for an opponent…' : `Waiting (${COLOR_NAME[c]})`;
+  const name = p.name || 'Guest';
+  return c === cur.you && !short ? `${name} (you)` : name;
+}
+const possessive = c => (c === cur?.you ? 'Your' : `${sideName(c, true)}’s`);
+// The other player, by name (a rematch not yet accepted: the player it's for)
+const them = () => {
+  if (!cur || !cur.you) return 'They';
+  const p = cur.view.players[otherSide(cur.you)];
+  return !p.joined && !p.bot ? cur.view.invitee || 'your opponent' : sideName(otherSide(cur.you), true);
+};
+
+// The position the board shows: the game's, or (in the review) a line you're trying
+function shown() {
+  const moves = game.history({ verbose: true });
+  const ply = view === null ? moves.length : view;
+  if (explore) {
+    const m = explore.moves[explore.at - 1];
+    const fen = m ? m.fen : ply === 0 ? startFen : moves[ply - 1].after;
+    return { moves, ply, live: false, fen, last: m ? [m.uci.slice(0, 2), m.uci.slice(2, 4)] : null, exploring: true };
+  }
+  const last = moves[ply - 1];
+  return { moves, ply, live: ply === moves.length, fen: ply === 0 ? startFen : last.after, last: last ? [last.from, last.to] : null, exploring: false };
+}
 
 function render() {
-  const moves = game.history({ verbose: true });
-  const shown = view === null ? moves.length : view;
-  const live = shown === moves.length;
-  const fen = shown === 0 ? startFen() : moves[shown - 1].after;
-  const pos = live ? game : new Chess(fen);
-  const last = moves[shown - 1];
-  const mine = online ? online.you : player;   // watching a game: nobody's moves are yours
-  const yourGame = live && !result && !engineError && !!mine && (!online || online.view.status === 'playing');
-  const yourTurn = yourGame && !busy && game.turn() === mine;
-  if (!yourGame) board.cancelPremove();   // looking back, game over, or not your game
+  if (!cur) return;
+  const s = shown();
+  const pos = s.live ? game : new Chess(s.fen);
+  const mine = cur.you;
+  const yourGame = s.live && !result && !engineError && !!mine && playing() && !reviewing;
+  const yourTurn = yourGame && !busy && game.turn() === mine && pending === 0;
+  if (!yourGame) board.cancelPremove();
+  // In the review, either side's pieces move (trying a line); otherwise only yours, in play
+  const free = reviewing && !pos.isGameOver();
   board.set({
-    fen,
+    fen: s.fen,
     orientation,
     turnColor: COLOR[pos.turn()],
-    lastMove: last ? [last.from, last.to] : undefined,
+    lastMove: s.last || undefined,
     check: pos.inCheck(),
-    // Your pieces stay movable on the other side's turn too: those moves become premoves
-    movable: { color: yourGame ? COLOR[mine] : undefined, dests: yourTurn ? legalMoves(pos) : new Map() },
+    movable: free
+      ? { color: COLOR[pos.turn()], dests: legalMoves(pos) }
+      : { color: yourGame ? COLOR[mine] : undefined, dests: yourTurn ? legalMoves(pos) : new Map() },
   });
-  renderMoves(moves, shown);
-  renderStatus(live, shown);
-  renderCard(live);
-  renderPlayers(pos);
-  renderReview(moves, shown);
-  $('first').disabled = $('prev').disabled = shown === 0;
-  $('next').disabled = $('last').disabled = live;
-  $('undo').disabled = !moves.some(m => m.color === player);
-  $('resign').disabled = online ? !(online.you && online.view.status === 'playing') : !!result || moves.length === 0;
-  $('download').disabled = moves.length === 0;
-  $('review-game').hidden = !result || moves.length === 0;
+  renderMoves(s.moves, s.ply);
+  renderStatus(s);
+  renderCard(s.live);
+  renderPlayers(pos, s);
+  renderReview(s);
+  renderWatching(s);
+  $('first').disabled = $('prev').disabled = s.ply === 0 && !explore;
+  $('next').disabled = $('last').disabled = s.live || (explore && explore.at === explore.moves.length);
+  // The buttons under the moves: what makes sense for this game, now
+  const over = !!result;
+  $('review-game').hidden = !over || reviewing || !s.moves.length;
+  $('undo').hidden = !(isBot() && mine && playing());
+  $('undo').disabled = !s.moves.some(m => m.color === mine) || pending > 0;
+  $('resign').hidden = !(mine && playing());
+  $('resign').disabled = isBot() ? s.moves.length === 0 : false;
+  $('download').disabled = s.moves.length === 0;
   rematch.render();
   renderOnline();
   renderClocks();
@@ -155,10 +160,10 @@ function render() {
   if (yourTurn) board.playPremove();
 }
 
-function renderMoves(moves, shown) {
+function renderMoves(moves, ply) {
   const list = $('moves');
   list.replaceChildren();
-  let number = Number(startFen().split(' ')[5]) || 1;
+  let number = Number(startFen.split(' ')[5]) || 1;
   let row = null;
   moves.forEach((m, i) => {
     if (m.color === 'w' || !row) {
@@ -174,7 +179,8 @@ function renderMoves(moves, shown) {
     b.type = 'button';
     b.textContent = m.san;
     b.dataset.ply = String(i + 1);
-    if (i + 1 === shown) b.classList.add('current');
+    if (i + 1 === ply && !explore) b.classList.add('current');
+    if (explore && i + 1 === explore.from) b.classList.add('branch');
     const r = ratingOf(i, moves);
     if (r) {
       b.dataset.rating = r.rating;
@@ -188,10 +194,10 @@ function renderMoves(moves, shown) {
     row.append(b);
     if (m.color === 'b') { number++; row = null; }
   });
-  if (result) {
+  if (result && result.score !== '*') {
     const end = document.createElement('li');
     end.className = 'result';
-    end.textContent = result.score.replace('1/2', '½');
+    end.textContent = result.score.replace(/1\/2/g, '½');
     list.append(end);
   }
   // Keep the current move visible by scrolling the list itself. (scrollIntoView would scroll the
@@ -204,51 +210,63 @@ function renderMoves(moves, shown) {
   } else if (view === null) list.scrollTop = list.scrollHeight;
 }
 
-function renderStatus(live, shown) {
+function renderStatus(s) {
   const status = $('status');
-  status.classList.toggle('over', !!result && live);
-  status.classList.toggle('broken', !!engineError);
-  if (notice && !online) status.textContent = notice;
-  else if (engineError && !online) status.textContent = `Stockfish isn’t working: ${engineError}. Reload the page to try again.`;
-  else if (reviewing) status.textContent = result ? result.text : 'Game review';
-  else if (!live) status.textContent = `Looking at move ${Math.ceil(shown / 2) || 'start'}. Press ⏭ to go back to the game.`;
-  else if (online) status.textContent = onlineStatus();
-  else if (result) status.textContent = result.text;
-  else if (busy) status.textContent = 'Stockfish is thinking…';
-  else status.textContent = game.inCheck() ? 'Check! Your move.' : 'Your move.';
+  status.classList.toggle('over', !!result && s.live);
+  status.classList.toggle('broken', !!engineError && isBot());
+  status.textContent = statusText(s);
 }
 
-function renderPlayers(pos) {
-  const name = side => sideName(side);
+function statusText(s) {
+  if (cur.problem) return cur.problem;
+  if (notice) return notice;
+  if (engineError && isBot() && cur.you && playing()) return `Stockfish isn’t working: ${engineError}. Reload the page to try again.`;
+  if (reviewing) return explore ? 'Trying a line of your own. “Back to the game” returns to it.' : result ? result.text : 'Game review';
+  if (!s.live) return `Looking at move ${Math.ceil(s.ply / 2) || 'start'}. Press ⏭ to go back to the game.`;
+  if (result) { const r = rematch.status(); return r ? `${result.text} ${r}` : result.text; }
+  const v = cur.view, you = cur.you, turn = game.turn();
+  if (v.status === 'waiting') {
+    if (!you) return 'Waiting for a second player.';
+    if (v.rematchOf) return `Waiting for ${them()} to accept the rematch.`;
+    return 'Waiting for an opponent: your game is in Live games. You can also send the link below.';
+  }
+  if (isBot() && you) return busy || turn !== you ? 'Stockfish is thinking…' : game.inCheck() ? 'Check! Your move.' : 'Your move.';
+  if (!you) return `${sideName(turn, true)} (${COLOR_NAME[turn]}) to move.`;
+  let text = turn === you ? (game.inCheck() ? 'Check! Your move.' : 'Your move.') : `${them()}’s move.`;
+  if (v.drawOffer === otherSide(you)) text = `${them()} offers a draw.`;
+  else if (v.drawOffer === you) text += ' You’ve offered a draw.';
+  return text;
+}
+
+function renderPlayers(pos, s) {
   // What each side has captured, from the moves themselves (counting what's missing from the
   // board would also count a pawn that promoted), and who's ahead on material on the board now
-  const shown = view === null ? Infinity : view;
   const captured = { w: [], b: [] };
-  game.history({ verbose: true }).slice(0, shown).forEach(m => { if (m.captured) captured[m.color].push(m.captured); });
+  s.moves.slice(0, s.ply).forEach(m => { if (m.captured) captured[m.color].push(m.captured); });
+  if (s.exploring) explore.moves.slice(0, explore.at).forEach(m => { if (m.captured) captured[m.color].push(m.captured); });
   const onBoard = { w: 0, b: 0 };
   for (const row of pos.board()) for (const sq of row) if (sq && sq.type !== 'k') onBoard[sq.color] += VALUE[sq.type];
   const taken = side => {
-    const other = side === 'w' ? 'b' : 'w';
     // ︎ asks for the plain-text form of each symbol, not an emoji
     const pieces = captured[side].sort((a, b) => VALUE[a] - VALUE[b]).map(t => SYMBOL[t] + '︎').join('');
-    const ahead = onBoard[side] - onBoard[other];
+    const ahead = onBoard[side] - onBoard[otherSide(side)];
     return pieces + (ahead > 0 ? ` +${ahead}` : '');
   };
   const bottom = orientation === 'white' ? 'w' : 'b';
-  const top = bottom === 'w' ? 'b' : 'w';
-  for (const [id, side] of [['bottom-player', bottom], ['top-player', top]]) {
-    $(id).querySelector('.name').textContent = name(side);
+  for (const [id, side] of [['bottom-player', bottom], ['top-player', otherSide(bottom)]]) {
+    $(id).querySelector('.name').textContent = sideName(side);
     $(id).querySelector('.taken').textContent = taken(side);
   }
 }
 
-// --- Playing ---------------------------------------------------------------------------------
+// --- Playing -----------------------------------------------------------------------------------
 async function onBoardMove(from, to, meta) {
+  if (reviewing) return tryMove(from, to);
   const piece = game.get(from);
   let promotion;
   if (piece && piece.type === 'p' && (to[1] === '8' || to[1] === '1')) {
     // A premoved promotion becomes a queen: there's no time to ask
-    promotion = meta?.premove ? 'q' : await choosePromotion();
+    promotion = meta?.premove ? 'q' : await choosePromotion(cur.you);
     if (!promotion) return render();   // changed their mind: put the pawn back
   }
   try {
@@ -258,97 +276,66 @@ async function onBoardMove(from, to, meta) {
   }
   view = null;
   notice = null;
-  if (online) { online.problem = null; render(); return sendMove(from + to + (promotion || '')); }
-  afterMove();
+  cur.problem = null;
+  send(from + to + (promotion || ''));
 }
 
-function afterMove() {
-  checkEnd();
-  save();
+// A move to the server: shown at once, sent in order. If the server refuses one (say the game
+// ended just then), the board goes back to the server's game.
+function send(uci) {
+  const id = cur.id;
+  pending++;
   render();
-  if (!result && game.turn() !== player) engineMove();
+  outbox = outbox.then(async () => {
+    try {
+      const v = await act(id, 'move', { move: uci });
+      pending--;
+      applyView(v);
+    } catch (e) {
+      pending--;
+      if (!cur || cur.id !== id) return;
+      cur.problem = e.message;
+      try { applyView(await getGame(id), true); } catch { render(); }
+    }
+  });
+  if (isBot()) thinkIfItsTurn();
+}
+
+// Against Stockfish, on its turn: it thinks here, and its move goes to the server like yours
+function thinkIfItsTurn() {
+  if (!cur || !isBot() || !cur.you || !playing() || result || engineError) return;
+  if (game.turn() !== cur.view.bot || busy) return;
+  engineMove();
 }
 
 async function engineMove() {
   const mine = ++request;
+  const id = cur.id;
   busy = true;
   render();
-  const settings = LEVELS[level - 1];
+  const settings = LEVELS[level() - 1];
   const started = Date.now();
   let uci = null;
   if (settings.random && Math.random() < settings.random) {
     const legal = game.moves({ verbose: true });
     const m = legal[Math.floor(Math.random() * legal.length)];
-    uci = m && m.from + m.to + (m.promotion || '');
+    uci = m && uciOf(m);
   } else {
     try {
       uci = await engine.bestMove(game.fen(), settings);
     } catch (e) {
-      if (mine === request) engineBroke(e);
+      if (mine === request) { engineError = e.message || String(e); busy = false; render(); }
       return;
     }
   }
   const wait = MIN_THINK_MS - (Date.now() - started);
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
-  if (mine !== request) return;   // taken back, or a new game started, while it thought
+  if (mine !== request || !cur || cur.id !== id) return;   // taken back, or another game opened, while it thought
   busy = false;
   if (!uci) return render();
-  game.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
-  afterMove();
-}
-
-// A finished game: the score, who won ('w', 'b' or null for a draw), how, and a sentence for the
-// status line. Setting it also reopens the result card.
-function finish(winner, reason, text) {
-  result = { score: winner === 'w' ? '1-0' : winner === 'b' ? '0-1' : '1/2-1/2', winner, reason, text };
-  game.setHeader('Result', result.score);
-  cardClosed = false;
-}
-
-function checkEnd() {
-  if (result) return;
-  if (game.isCheckmate()) {
-    const winner = game.turn() === 'w' ? 'b' : 'w';
-    finish(winner, 'checkmate', winner === player ? 'Checkmate. You win!' : 'Checkmate. Stockfish wins.');
-  } else if (game.isStalemate()) finish(null, 'stalemate', 'Stalemate: a draw.');
-  else if (game.isInsufficientMaterial()) finish(null, 'material', 'A draw: neither side has enough pieces left to checkmate.');
-  else if (game.isThreefoldRepetition()) finish(null, 'repetition', 'A draw by repetition: the same position came up three times.');
-  else if (game.isDrawByFiftyMoves()) finish(null, 'fifty', 'A draw by the fifty-move rule.');
-}
-
-// The card over the board: shown while you're at the end of a finished game, until you close it
-const REASONS = {
-  checkmate: 'By checkmate.', resign: 'You resigned.', stalemate: 'Stalemate: no legal moves, but no check.',
-  material: 'Neither side can checkmate any more.', repetition: 'The same position came up three times.',
-  fifty: 'Fifty moves with no capture or pawn move.',
-};
-function renderCard(live) {
-  const box = $('gameover');
-  box.hidden = !(result && live && !cardClosed && !reviewing);
-  if (box.hidden) return;
-  const card = box.querySelector('.go-card');
-  const you = online ? online.you : player;
-  const outcome = !result.winner ? 'draw' : !you ? 'draw' : result.winner === you ? 'win' : 'loss';
-  card.className = `go-card ${outcome}`;
-  $('go-title').textContent = online
-    ? (result.reason === 'aborted' ? 'Called off' : !result.winner ? 'Draw' : !you ? `${COLOR_NAME[result.winner]} wins` : outcome === 'win' ? 'You win!' : `${Them()} wins`)
-    : outcome === 'win' ? 'You win!' : outcome === 'loss' ? 'Stockfish wins' : 'Draw';
-  $('go-rematch').hidden = !!online;
-  $('go-score').textContent = result.score.replace(/1\/2/g, '½');
-  const moves = Math.ceil(game.history().length / 2);
-  const how = REASONS[result.reason] || result.text;   // games saved before reasons existed
-  const length = `${moves} move${moves === 1 ? '' : 's'}`;
-  $('go-reason').textContent = online
-    ? `${result.text} ${timeText(online.view.times.w)} against ${timeText(online.view.times.b)}, ${length}.`
-    : `${how} Level ${level}, ${length}.`;
-}
-
-// Stockfish has stopped working: say so, and stop the game where it is (you can still look back
-// through it, download it or start over after a reload)
-function engineBroke(e) {
-  engineError = e.message || String(e);
-  busy = false;
-  render();
+  try { game.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }); } catch { return render(); }
+  view = null;
+  send(uci);
 }
 
 function stopEngine() {
@@ -357,58 +344,270 @@ function stopEngine() {
   busy = false;
 }
 
-function takeBack() {
-  stopEngine();
-  board.cancelPremove();
-  if (result) { result = null; game.setHeader('Result', '*'); }   // taking back reopens a finished game
-  dropReview();
-  while (game.history().length) {
-    if (game.undo().color === player) break;   // back to before your last move
+// The game as the server sent it. Your own moves still on their way are kept on the board (the
+// server's copy is then a few moves behind), unless `force`.
+function applyView(v, force = false) {
+  if (!cur || v.id !== cur.id) return;
+  const wasOver = !!result;
+  cur.view = v;
+  cur.at = performance.now();
+  if (v.you) cur.you = v.you;   // the stream's copy says null: it's the same for everyone
+  const have = game.history({ verbose: true }).map(uciOf);
+  const ahead = !force && pending > 0 && v.moves.length <= have.length && v.moves.every((m, i) => m === have[i]);
+  if (!ahead && (startFen !== v.start || have.join(' ') !== v.moves.join(' '))) {
+    const g = new Chess(v.start);
+    for (const m of v.moves) g.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] });
+    // A move taken back: Stockfish's thinking about the old position is no longer wanted
+    if (v.moves.length < have.length) stopEngine();
+    game = g;
+    startFen = v.start;
+    if (view !== null && view > v.moves.length) view = null;
   }
-  view = null;
-  save();
+  for (const c of ['w', 'b']) game.setHeader(COLOR_NAME[c], v.players[c].bot ? `Stockfish level ${v.players[c].level}` : v.players[c].name || '?');
+  game.setHeader('Event', v.bot ? 'Game against Stockfish' : 'Casual game');
+  game.setHeader('Site', 'chess.pacificfish.ca');
+  game.setHeader('Date', pgnDate(v.created));
+  result = resultOf(v);
+  game.setHeader('Result', result && result.score !== '*' ? result.score : '*');
+  if (result && !wasOver) { cardClosed = false; stopEngine(); }
+  if (result && !review) review = savedReview();
   render();
-  if (game.turn() !== player) engineMove();   // e.g. playing Black with none of your moves left
+  thinkIfItsTurn();
 }
 
-function newGame(side, newLevel) {
-  if (online) { leaveOnline(); if (location.search) history.pushState(null, '', location.pathname); }
-  notice = null;
+const pgnDate = t => { const d = new Date(t || Date.now()); return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`; };
+
+function resultOf(v) {
+  if (v.status === 'aborted' && v.result?.reason === 'declined') return { score: '*', winner: null, reason: 'aborted', text: `${them()} declined the rematch.` };
+  if (v.status === 'aborted') return { score: '*', winner: null, reason: 'aborted', text: 'The game was called off.' };
+  if (v.status !== 'over' || !v.result) return null;
+  const { winner, reason } = v.result, you = cur.you;
+  const score = winner === 'w' ? '1-0' : winner === 'b' ? '0-1' : '1/2-1/2';
+  const name = c => sideName(c, true);
+  const wins = w => (w === you ? 'You win!' : you ? `${name(w)} wins.` : `${name(w)} (${COLOR_NAME[w]}) wins.`);
+  const loser = winner && otherSide(winner);
+  const texts = {
+    checkmate: () => `Checkmate. ${wins(winner)}`,
+    resign: () => (loser === you ? `You resigned. ${name(winner)} wins.` : you ? `${name(loser)} resigned. You win!` : `${name(loser)} resigned. ${name(winner)} wins.`),
+    time: () => (loser === you ? 'Your time ran out.' : you ? `${name(loser)} ran out of time. You win!` : `${name(loser)} ran out of time. ${name(winner)} wins.`),
+    agreement: () => 'A draw, by agreement.',
+    stalemate: () => 'Stalemate: a draw.',
+    material: () => 'A draw: neither side has enough pieces left to checkmate.',
+    repetition: () => 'A draw by repetition: the same position came up three times.',
+    fifty: () => 'A draw by the fifty-move rule.',
+  };
+  return { score, winner, reason, text: (texts[reason] || (() => 'The game is over.'))() };
+}
+
+// The card over the board: shown while you're at the end of a finished game, until you close it
+const REASONS = {
+  checkmate: 'By checkmate.', resign: 'By resignation.', time: 'On time.', agreement: 'By agreement.',
+  stalemate: 'Stalemate: no legal moves, but no check.', material: 'Neither side can checkmate any more.',
+  repetition: 'The same position came up three times.', fifty: 'Fifty moves with no capture or pawn move.', aborted: 'Called off.',
+};
+function renderCard(live) {
+  const box = $('gameover');
+  box.hidden = !(result && live && !cardClosed && !reviewing);
+  if (box.hidden) return;
+  const card = box.querySelector('.go-card');
+  const you = cur.you;
+  const outcome = !result.winner || !you ? 'draw' : result.winner === you ? 'win' : 'loss';
+  card.className = `go-card ${outcome}`;
+  $('go-title').textContent = result.reason === 'aborted' ? 'Called off'
+    : !result.winner ? 'Draw'
+    : you ? (outcome === 'win' ? 'You win!' : `${sideName(result.winner, true)} wins`)
+    : `${sideName(result.winner, true)} wins`;
+  $('go-score').textContent = result.score === '*' ? '' : result.score.replace(/1\/2/g, '½');
+  const moves = Math.ceil(game.history().length / 2);
+  const length = `${moves} move${moves === 1 ? '' : 's'}`;
+  const how = REASONS[result.reason] || result.text;
+  $('go-reason').textContent = isBot() ? `${how} Level ${level()}, ${length}.` : `${how} ${bothTimes(cur.view.times)}, ${length}.`;
+  $('go-review').hidden = !game.history().length;
+  $('go-again').hidden = !(isBot() && you);
+}
+
+// In order after any moves still on their way (a Stockfish move sent a moment ago, say)
+function after(action) {
+  const id = cur.id;
+  outbox = outbox.then(async () => {
+    try { applyView(await act(id, action), true); } catch (e) { if (cur && cur.id === id) { cur.problem = e.message; render(); } }
+  });
+}
+
+function takeBack() {
+  if (!cur || !isBot()) return;
   stopEngine();
   board.cancelPremove();
-  engine.newGame();
-  game = new Chess();
-  player = side;
-  level = newLevel;
-  result = null;
-  dropReview();
-  view = null;
-  orientation = COLOR[side];
-  const now = new Date();
-  const date = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`;
-  const bot = `Stockfish level ${newLevel}`;
-  for (const [k, v] of [['Event', 'Casual game'], ['Site', 'chess.pacificfish.ca'], ['Date', date],
-    ['White', side === 'w' ? 'You' : bot], ['Black', side === 'b' ? 'You' : bot], ['Result', '*']]) game.setHeader(k, v);
-  save();
-  render();
-  if (player === 'b') engineMove();
+  after('undo');
 }
 
-// --- The game review -------------------------------------------------------------------------
+async function resign() {
+  if (!cur || !playing()) return;
+  const who = isBot() ? 'Stockfish' : them();
+  if (!(await confirmBox(`Resign this game? ${who} will be given the win.`, 'Resign'))) return;
+  stopEngine();
+  after('resign');
+}
+
+// --- Opening and leaving a game ------------------------------------------------------------------
+// join: you chose to play it (from Live games), so there's no invitation to accept first
+async function openGame(id, { join = false } = {}) {
+  closeGame();
+  showView('game');
+  notice = null;
+  let v;
+  try {
+    v = await getGame(id);
+  } catch (e) {
+    return gameProblem(e.status === 404 ? 'That game link doesn’t work: there’s no such game (finished games are kept three months).' : `Couldn’t open that game: ${e.message}`);
+  }
+  if (v.variant !== 'chess') return location.replace(gamePath(id, v.variant) + (join ? '&join=1' : ''));
+  if (!v.you && v.status === 'waiting') {
+    const side = v.players.w.joined ? 'b' : 'w';
+    const maker = v.players[otherSide(side)].name || 'Someone';
+    const times = !v.times ? 'no clock'
+      : timeText(v.times[side]) === timeText(v.times[otherSide(side)]) ? `${timeText(v.times[side])} each`
+      : `you ${timeText(v.times[side])}, them ${timeText(v.times[otherSide(side)])}`;
+    if (!join && !(await confirmBox(`${maker} invites you to play ${COLOR_NAME[side]} (${times}). Play?`, 'Play'))) return go('/');
+    try {
+      await joinGame(id);
+      v = await getGame(id);
+    } catch (e) {
+      return gameProblem(`Couldn’t join that game: ${e.message}`);
+    }
+  }
+  cur = { id, you: v.you, view: v, at: performance.now(), stop: null, problem: null };
+  game = new Chess(v.start);
+  startFen = v.start;
+  orientation = v.you === 'b' ? 'black' : 'white';
+  cardClosed = false;
+  view = null;
+  review = null;
+  reviewing = false;
+  explore = null;
+  pending = 0;
+  outbox = Promise.resolve();   // (a Stockfish that broke stays broken: engineError isn't reset here)
+  document.body.classList.toggle('watching', !v.you);
+  cur.stop = follow(id, w => applyView(w));
+  applyView(v, true);
+  clockTimer = setInterval(renderClocks, 200);
+  // Being there counts (a player's page keeps the game in View games while it's open)
+  if (v.you) presenceTimer = setInterval(() => { if (playing()) getGame(id).catch(() => {}); }, 10 * 60_000);
+}
+
+function gameProblem(text) {
+  cur = null;
+  $('status').textContent = text;
+  document.body.classList.add('no-game');
+}
+
+function closeGame() {
+  document.body.classList.remove('no-game', 'watching', 'reviewing', 'eval-on');
+  board.setAutoShapes([]);   // shapes left on a hidden board are drawn at NaN when it's measured at 0 × 0
+  board.setShapes([]);
+  if (!cur) return;
+  stopEngine();
+  dropReview();
+  cur.stop?.();
+  board.cancelPremove();
+  clearInterval(clockTimer);
+  clearInterval(presenceTimer);
+  cur = null;
+}
+
+// --- Games against people: the link, draws, calling off, rematches ------------------------------
+async function onlineAction(action, ask) {
+  if (!cur) return;
+  if (ask && !(await confirmBox(ask[0], ask[1]))) return;
+  try { applyView(await act(cur.id, action), true); } catch (e) { cur.problem = e.message; render(); }
+}
+
+function renderOnline() {
+  const box = $('online-box');
+  const v = cur.view, you = cur.you;
+  box.hidden = !you || !!v.bot;
+  if (box.hidden) return;
+  const live = v.status === 'playing';
+  $('ob-link-row').hidden = !(v.status === 'waiting') || !!v.rematchOf;   // a rematch is for them only: no link to send
+  $('ob-link').value = `${location.origin}/?g=${cur.id}`;
+  const theirOffer = live && v.drawOffer === otherSide(you);
+  $('ob-draw').hidden = !live || theirOffer;
+  $('ob-draw').disabled = v.drawOffer === you;
+  $('ob-draw').textContent = v.drawOffer === you ? 'Draw offered' : 'Offer draw';
+  $('ob-accept').hidden = $('ob-decline').hidden = !theirOffer;
+  $('ob-abort').hidden = !(v.status === 'waiting' || (live && v.moves.length < 2));
+}
+
+// Each side's clock, counting down between the server's updates from what it last said (by this
+// device's own timer, so its clock being off doesn't matter)
+function renderClocks() {
+  const bottom = orientation === 'white' ? 'w' : 'b';
+  for (const [id, side] of [['bottom-player', bottom], ['top-player', otherSide(bottom)]]) {
+    const el = $(id).querySelector('.clock');
+    el.hidden = !cur?.view.clocks;
+    if (el.hidden) continue;
+    const v = cur.view;
+    const running = v.running === side;
+    const ms = v.clocks[side] - (running ? performance.now() - cur.at : 0);
+    el.textContent = clockText(ms);
+    el.classList.toggle('running', running);
+    el.classList.toggle('low', ms < 20_000 && v.status === 'playing');
+  }
+}
+
+// On a finished game between people, the card's New game is the rematch (online.js)
+const rematch = rematchButtons({
+  current: () => (cur && !cur.view.bot ? cur : null),
+  open: (id, variant) => (variant !== 'chess' ? location.assign(gamePath(id, variant)) : go(gamePath(id, 'chess'))),
+  problem: text => { if (cur) cur.problem = text; render(); },
+  Them: () => them(),
+});
+
+// --- Watching: the evaluation bar and best lines, if you like ------------------------------------
+function renderWatching(s) {
+  const watching = !cur.you && !reviewing;
+  $('watch-box').hidden = !watching;
+  $('watch-eval').checked = !!prefs.watchEval;
+  $('watch-lines').checked = !!prefs.watchLines;
+  const lines = watching && prefs.watchLines;
+  if (!reviewing) {
+    $('rv-lines').hidden = !lines;
+    if (lines) { if (lineState.fen !== s.fen) wantLines(s.fen); renderLines(); } else if (lineState.fen) stopLines();
+  }
+}
+$('watch-eval').onchange = e => { prefs.watchEval = e.target.checked; savePrefs(); render(); };
+$('watch-lines').onchange = e => { prefs.watchLines = e.target.checked; savePrefs(); render(); };
+
+// --- The game review -----------------------------------------------------------------------------
 // Every position of the finished game is analysed at full strength (one at a time, saving as it
 // goes, so a reload carries on where it stopped), and each move is rated by how much of the mover's
-// winning chances it gave away (review.js).
+// winning chances it gave away (review.js). The analysis is kept in this browser.
+function savedReview() {
+  const r = store.get(REVIEWS, {})[cur.id];
+  return r && r.key === gameKey() && Array.isArray(r.positions) ? r : null;
+}
+function keepReview() {
+  if (!cur || !review) return;
+  const all = store.get(REVIEWS, {});
+  delete all[cur.id];
+  all[cur.id] = review;
+  const ids = Object.keys(all);
+  for (const old of ids.slice(0, Math.max(0, ids.length - 30))) delete all[old];
+  store.set(REVIEWS, all);
+}
+
 async function startReview() {
   if (!result || !game.history().length) return;
   reviewing = true;
   cardClosed = true;
   reviewError = null;
+  explore = null;
   if (view === null) view = 0;   // start from the beginning, like reading the game through
-  if (!review) review = { key: gameKey(), positions: [] };
+  if (!review) review = savedReview() || { key: gameKey(), positions: [] };
   render();
   const mine = ++analysing;
   analyst ||= new Engine();
-  const fens = [startFen(), ...game.history({ verbose: true }).map(m => m.after)];
+  const fens = [startFen, ...game.history({ verbose: true }).map(m => m.after)];
   for (let i = review.positions.length; i < fens.length; i++) {
     const pos = new Chess(fens[i]);
     let found;
@@ -422,12 +621,73 @@ async function startReview() {
         return;
       }
     }
-    if (mine !== analysing) return;   // the review was left, or the game changed, meanwhile
+    if (mine !== analysing) return;   // the review was left meanwhile
     review.positions.push({ ...found, turn: pos.turn(), legal: pos.moves().length });
-    save();
+    keepReview();
     render();
   }
 }
+
+// Trying a line in the review: a move from the position on the board. From a game position it
+// starts a line there; inside a line, it carries on from where you are (cutting what came after).
+async function tryMove(from, to) {
+  const s = shown();
+  const pos = new Chess(s.fen);
+  const piece = pos.get(from);
+  let promotion;
+  if (piece && piece.type === 'p' && (to[1] === '8' || to[1] === '1')) {
+    promotion = await choosePromotion(piece.color);
+    if (!promotion) return render();
+  }
+  let m;
+  try { m = pos.move({ from, to, promotion }); } catch { return render(); }
+  addToLine(s, [{ uci: uciOf(m), san: m.san, fen: pos.fen(), color: m.color, captured: m.captured }]);
+}
+
+function addToLine(s, moves) {
+  if (!explore) explore = { from: s.ply, moves: [], at: 0 };
+  explore.moves = [...explore.moves.slice(0, explore.at), ...moves];
+  explore.at = explore.moves.length;
+  render();
+}
+
+// A move inside one of the top lines: plays the line up to it, as a line of your own
+function playLine(fen, pv, upto) {
+  const s = shown();
+  if (s.fen !== fen) return;
+  const pos = new Chess(fen);
+  const moves = [];
+  for (const uci of pv.slice(0, upto + 1)) {
+    let m;
+    try { m = pos.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }); } catch { break; }
+    moves.push({ uci, san: m.san, fen: pos.fen(), color: m.color, captured: m.captured });
+  }
+  if (moves.length) addToLine(s, moves);
+}
+
+function leaveLine() { if (explore) { view = explore.from; explore = null; render(); } }
+
+function renderExplore() {
+  const box = $('rv-explore');
+  box.hidden = !explore;
+  if (!explore) return;
+  const out = $('rv-explore-moves');
+  out.replaceChildren();
+  let number = Math.floor(explore.from / 2) + (Number(startFen.split(' ')[5]) || 1);
+  explore.moves.forEach((m, i) => {
+    if (m.color === 'w') out.append(`${number}. `);
+    else if (i === 0) out.append(`${number}… `);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = m.san;
+    b.dataset.at = String(i + 1);
+    if (i + 1 === explore.at) b.classList.add('current');
+    out.append(b, ' ');
+    if (m.color === 'b') number++;
+  });
+}
+$('rv-explore-moves').onclick = e => { const b = e.target.closest('button[data-at]'); if (b && explore) { explore.at = Number(b.dataset.at); render(); } };
+$('rv-back').onclick = leaveLine;
 
 // The top three lines for a position: asked for when the position on the board changes, shown
 // as Stockfish searches deeper. The search for the position before is stopped first.
@@ -450,21 +710,30 @@ function stopLines() {
   if (liner) liner.stop();
 }
 
-// A line of moves as people write them: "12. Nf3 Nc6 13. Bb5", or "12… Nc6 13. Bb5" from Black
-function lineText(fen, pv, plies = 9) {
+// A line of moves as people write them, each move a button that plays the line up to it
+function lineButtons(fen, pv, plies = 9) {
   const pos = new Chess(fen);
   let number = Number(fen.split(' ')[5]) || 1;
-  const out = [];
-  for (const uci of pv.slice(0, plies)) {
+  const out = document.createElement('span');
+  out.className = 'rv-pv';
+  pv.slice(0, plies).every((uci, i) => {
     const turn = pos.turn();
     let m;
-    try { m = pos.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }); } catch { break; }
-    if (turn === 'w') out.push(`${number}.`);
-    else if (!out.length) out.push(`${number}…`);
-    out.push(m.san);
+    try { m = pos.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }); } catch { return false; }
+    if (turn === 'w') out.append(`${number}. `);
+    else if (i === 0) out.append(`${number}… `);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pv-move';
+    b.textContent = m.san;
+    b.onclick = () => { if (!reviewing) return; playLine(fen, pv, i); };
+    b.disabled = !reviewing;
+    out.append(b, ' ');
     if (turn === 'b') number++;
-  }
-  return out.join(' ') + (pv.length > plies ? ' …' : '');
+    return true;
+  });
+  if (pv.length > plies) out.append('…');
+  return out;
 }
 
 function renderLines() {
@@ -480,18 +749,23 @@ function renderLines() {
   box.append(head);
   const turn = fen.split(' ')[1];
   for (const line of lines) {
-    const row = document.createElement('p');
+    const row = document.createElement('div');
     row.className = 'rv-line';
     const score = document.createElement('span');
     const text = evalText(line.score, turn);
     score.className = `rv-score ${/^−/.test(text) ? 'black' : 'white'}`;
     score.textContent = text;
-    const moves = document.createElement('span');
-    moves.className = 'rv-pv';
-    moves.textContent = lineText(fen, line.pv);
-    row.append(score, moves);
+    row.append(score, lineButtons(fen, line.pv));
     box.append(row);
   }
+  // While trying a line, or watching with the bar on, the bar follows the best line's score; in your
+  // line, an arrow shows Stockfish's best move
+  if (explore || (!reviewing && !cur?.you && prefs.watchEval)) drawBar(lines[0]?.score, turn);
+  if (explore && reviewing) bestArrow();
+}
+function bestArrow() {
+  const pv = lineState.lines[0]?.pv;
+  board.setAutoShapes(pv?.[0] && lineState.fen === shown().fen ? [{ orig: pv[0].slice(0, 2), dest: pv[0].slice(2, 4), brush: 'blue' }] : []);
 }
 
 function leaveReview() {
@@ -499,6 +773,7 @@ function leaveReview() {
   analysing++;
   if (analyst) analyst.stop();
   reviewing = false;
+  explore = null;
   view = null;
   render();
 }
@@ -509,14 +784,15 @@ function dropReview() {
   if (analyst) analyst.stop();
   review = null;
   reviewing = false;
+  explore = null;
 }
 
 // Move i's rating (0 = the first move), once the positions either side of it are analysed
 function ratingOf(i, moves) {
   const p = review && review.positions;
   if (!p || !p[i + 1]) return null;
-  const m = (moves || game.history({ verbose: true }))[i];
-  return rate(p[i], p[i + 1], m.from + m.to + (m.promotion || ''), p[i].legal);
+  const m = moves[i];
+  return rate(p[i], p[i + 1], uciOf(m), p[i].legal);
 }
 
 // A move in UCI form ("g1f3") as people write it ("Nf3"), in the position it's played from
@@ -535,10 +811,10 @@ function drawBar(score, turn) {
   bar.querySelector('.score').textContent = score ? evalText(score, turn).replace(/^[+−]/, '') : '';
 }
 
-// The evaluation bar while playing (chosen when the game was made: for a game against a person, by
-// its maker, for both players): a Stockfish of its own judges the position on the board, a fresh
-// question each time it changes (a question still being answered is stopped, its answer dropped)
-const showEval = () => (online ? !!online.view.evalBar : evalBar);
+// The evaluation bar outside the review: in your game against Stockfish if you chose it, or when
+// watching with the switch on. A Stockfish of its own judges the position on the board, a fresh
+// question each time it changes (a question still being answered is stopped, its answer dropped).
+const showEval = () => !!cur && !reviewing && (cur.you ? isBot() && cur.view.evalBar : !!prefs.watchEval);
 let evaler = null, evalBusy = false;
 let evalState = { fen: null };
 function wantEval(fen) {
@@ -561,23 +837,28 @@ async function askEval() {
       if (evalState !== st) continue;
       if (!r.score) break;
       evalState = { ...st, score: r.score };
-      if (!reviewing) drawBar(evalState.score, evalState.turn);
+      if (showEval()) drawBar(evalState.score, evalState.turn);
     }
   } catch { /* Stockfish not working: the bar just stays level */ } finally { evalBusy = false; }
 }
 
-function renderReview(moves, shown) {
+function renderReview(s) {
   document.body.classList.toggle('reviewing', reviewing);
-  const live = !reviewing && showEval();
+  const live = showEval();
   document.body.classList.toggle('eval-on', live);
   $('review').hidden = !reviewing;
   $('evalbar').hidden = !reviewing && !live;
   $('rv-summary').hidden = !reviewing;
   if (!reviewing) {
     board.setAutoShapes([]);
-    if (live) wantEval(shown === 0 ? startFen() : moves[shown - 1].after);
+    // A watcher with best lines on: the bar follows them (renderLines) rather than asking again
+    if (live && !(prefs.watchLines && !cur.you)) wantEval(s.fen);
+    else if (live && lineState.lines[0]) drawBar(lineState.lines[0].score, s.fen.split(' ')[1]);
     return;
   }
+  const { moves, ply } = s;
+  $('rv-lines').hidden = false;
+  renderExplore();
   const positions = review ? review.positions : [];
   const total = moves.length + 1;
   const fullMoves = Math.ceil(moves.length / 2);
@@ -590,43 +871,49 @@ function renderReview(moves, shown) {
     : `Analysing move ${Math.min(Math.floor(positions.length / 2) + 1, fullMoves)} of ${fullMoves}…`;
   progress.querySelector('progress').value = positions.length / total;
 
-  // The evaluation bar: White's chances in the position on the board
-  const here = positions[shown];
-  drawBar(here && here.score, here && here.turn);
-
-  // The verdict on the move just played, and an arrow for what Stockfish would have played
+  if (lineState.fen !== s.fen) { wantLines(s.fen); renderLines(); }
   const verdict = $('rv-verdict');
-  const fens = [startFen(), ...moves.map(m => m.after)];
-  if (lineState.fen !== fens[shown]) { wantLines(fens[shown]); renderLines(); }
-  const r = shown > 0 ? ratingOf(shown - 1, moves) : null;
   const shapes = [];
   verdict.style.removeProperty('--rc');
-  if (shown === 0) verdict.textContent = 'The starting position. Step through the moves with ▶ or the arrow keys.';
-  else if (!r) verdict.textContent = `${moves[shown - 1].san}: still being analysed…`;
-  else {
-    const m = moves[shown - 1], before = positions[shown - 1], label = RATING[r.rating].label.toLowerCase();
-    const who = possessive(m.color);
-    verdict.replaceChildren();
-    verdict.style.setProperty('--rc', `var(--r-${r.rating})`);
-    const head = document.createElement('span');
-    const b = document.createElement('b');
-    b.textContent = `${m.san}${RATING[r.rating].symbol}`;
-    const what = r.forced ? ' was the only move.' : r.rating === 'best' ? ' was the best move.'
-      : ` was ${/^[aeiou]/.test(label) ? 'an' : 'a'} ${label}.`;
-    head.append(`${who} `, b, what);
-    const line = document.createElement('span');
-    line.className = 'best';
-    const now = positions[shown];
-    const evalNow = !now ? '' : now.score && now.score.mate === 0 ? 'Checkmate.' : `Evaluation ${evalText(now.score, now.turn)}.`;
-    line.textContent = [r.rating !== 'best' && before.best ? `Best was ${san(fens[shown - 1], before.best)}.` : '', evalNow].filter(Boolean).join(' ');
-    verdict.append(head, line);
-    if (r.rating !== 'best' && before.best) shapes.push({ orig: before.best.slice(0, 2), dest: before.best.slice(2, 4), brush: 'green' });
-    // The move's badge on the corner of the square it landed on (drawn by chessground in a
-    // 100 × 100 box over the square; colours come from the stylesheet, as the security policy
-    // allows no inline styles)
-    shapes.push({ orig: m.to, customSvg: { html: `<g class="sq-badge" data-rating="${r.rating}"><circle cx="82" cy="18" r="17"/><text x="82" y="19">${RATING[r.rating].badge}</text></g>` } });
+  if (explore) {
+    // Your own line: Stockfish's top lines judge it, and the bar follows the best one
+    const m = explore.moves[explore.at - 1];
+    verdict.textContent = m ? `After ${m.san} in your line.` : 'Make a move to start a line.';
+    drawBar(lineState.lines[0]?.score, s.fen.split(' ')[1]);
+    bestArrow();
+  } else {
+    // The evaluation bar: White's chances in the position on the board
+    const here = positions[ply];
+    drawBar(here && here.score, here && here.turn);
+    // The verdict on the move just played, and an arrow for what Stockfish would have played
+    const fens = [startFen, ...moves.map(m => m.after)];
+    const r = ply > 0 ? ratingOf(ply - 1, moves) : null;
+    if (ply === 0) verdict.textContent = 'The starting position. Step through the moves with ▶ or the arrow keys.';
+    else if (!r) verdict.textContent = `${moves[ply - 1].san}: still being analysed…`;
+    else {
+      const m = moves[ply - 1], before = positions[ply - 1], label = RATING[r.rating].label.toLowerCase();
+      verdict.replaceChildren();
+      verdict.style.setProperty('--rc', `var(--r-${r.rating})`);
+      const head = document.createElement('span');
+      const b = document.createElement('b');
+      b.textContent = `${m.san}${RATING[r.rating].symbol}`;
+      const what = r.forced ? ' was the only move.' : r.rating === 'best' ? ' was the best move.'
+        : ` was ${/^[aeiou]/.test(label) ? 'an' : 'a'} ${label}.`;
+      head.append(`${possessive(m.color)} `, b, what);
+      const line = document.createElement('span');
+      line.className = 'best';
+      const now = positions[ply];
+      const evalNow = !now ? '' : now.score && now.score.mate === 0 ? 'Checkmate.' : `Evaluation ${evalText(now.score, now.turn)}.`;
+      line.textContent = [r.rating !== 'best' && before.best ? `Best was ${san(fens[ply - 1], before.best)}.` : '', evalNow].filter(Boolean).join(' ');
+      verdict.append(head, line);
+      if (r.rating !== 'best' && before.best) shapes.push({ orig: before.best.slice(0, 2), dest: before.best.slice(2, 4), brush: 'green' });
+      // The move's badge on the corner of the square it landed on (drawn by chessground in a
+      // 100 × 100 box over the square; colours come from the stylesheet, as the security policy
+      // allows no inline styles)
+      shapes.push({ orig: m.to, customSvg: { html: `<g class="sq-badge" data-rating="${r.rating}"><circle cx="82" cy="18" r="17"/><text x="82" y="19">${RATING[r.rating].badge}</text></g>` } });
+    }
+    board.setAutoShapes(shapes);
   }
-  board.setAutoShapes(shapes);
 
   // The graph: White's chances move by move, with the poor moves marked and the current one lit
   const svg = $('rv-graph');
@@ -640,20 +927,21 @@ function renderReview(moves, shown) {
       marks += `<line class="mark" data-rating="${ri.rating}" x1="${x(i + 1)}" x2="${x(i + 1)}" y1="0" y2="32"/>`;
     }
   }
+  const at = explore ? explore.from : ply;
   svg.innerHTML = '<line class="mid" x1="0" x2="100" y1="16" y2="16"/>'
     + (points.length > 1 ? `<polygon class="area" points="0,32 ${points.join(' ')} ${x(positions.length - 1).toFixed(2)},32"/>` : '')
-    + marks + `<line class="now" x1="${x(shown)}" x2="${x(shown)}" y1="0" y2="32"/>`;
+    + marks + `<line class="now" x1="${x(at)}" x2="${x(at)}" y1="0" y2="32"/>`;
 
   // The summary: accuracy and how many moves of each rating, for each side
   const sides = ['w', 'b'].map(c => ({ c, name: sideName(c, true), losses: [], counts: {} }));
   for (let i = 0; i < moves.length; i++) {
     const ri = ratingOf(i, moves);
     if (!ri) continue;
-    const side = sides.find(s => s.c === moves[i].color);
+    const side = sides.find(t => t.c === moves[i].color);
     side.losses.push(ri.loss);
     side.counts[ri.rating] = (side.counts[ri.rating] || 0) + 1;
   }
-  const acc = s => { const a = accuracy(s.losses); return a === null ? '…' : a.toFixed(1); };
+  const acc = t => { const a = accuracy(t.losses); return a === null ? '…' : a.toFixed(1); };
   const table = $('rv-summary');
   table.replaceChildren();
   const row = (cells, cls) => {
@@ -669,248 +957,17 @@ function renderReview(moves, shown) {
     return tr;
   };
   const head = document.createElement('thead');
-  head.append(row([['', null, 'th'], ...sides.map(s => [`${s.name} (${COLOR[s.c]})`, null, 'th'])]));
+  head.append(row([['', null, 'th'], ...sides.map(t => [`${t.name} (${COLOR[t.c]})`, null, 'th'])]));
   const body = document.createElement('tbody');
-  body.append(row([['Accuracy'], ...sides.map(s => [acc(s)])], 'acc'));
-  for (const rt of RATINGS) body.append(row([[rt.label, rt.id, 'td', 'label'], ...sides.map(s => [String(s.counts[rt.id] || 0), s.counts[rt.id] ? rt.id : null])]));
+  body.append(row([['Accuracy'], ...sides.map(t => [acc(t)])], 'acc'));
+  for (const rt of RATINGS) body.append(row([[rt.label, rt.id, 'td', 'label'], ...sides.map(t => [String(t.counts[rt.id] || 0), t.counts[rt.id] ? rt.id : null])]));
   table.append(head, body);
 }
 
-// --- Games against people (online.js talks to the server) -----------------------------------
-// While one is open, the board shows it instead of your game against Stockfish, which stays saved
-// and comes back with "Back to Stockfish". Your own moves show at once and go to the server, which
-// checks them and sends the game back to both players (and anyone watching) on its live stream.
-const COLOR_NAME = { w: 'White', b: 'Black' };
-const otherSide = c => (c === 'w' ? 'b' : 'w');
-// "your friend" in a game by link, "your opponent" in one from Live games (who may be a stranger)
-const them = () => (online && online.view.listed ? 'your opponent' : 'your friend');
-const Them = () => them()[0].toUpperCase() + them().slice(1);
-let clockTimer = null;
-let notice = null;   // a one-off message for the status line (e.g. a link that doesn't work)
-
-// Who a side is, for the player bars, the status line and the review
-function sideName(c, short = false) {
-  if (!online) return c === player ? 'You' : short ? 'Stockfish' : `Stockfish · level ${level}, ${LEVELS[level - 1].name}`;
-  if (c === online.you) return 'You';
-  const p = online.view.players[c];
-  if (online.you) return p.name || (p.joined ? Them() : `Waiting for ${them()}…`);
-  return p.name || (p.joined ? `Guest (${COLOR_NAME[c]})` : `Waiting (${COLOR_NAME[c]})`);
-}
-const possessive = c => (sideName(c, true) === 'You' ? 'Your' : `${sideName(c, true)}’s`);
-
-// join: you chose to play it (from Live games), so there's no invitation to accept first
-async function openOnline(id, { join = false } = {}) {
-  stopEngine();
-  dropReview();
-  leaveOnline();
-  let v;
-  try {
-    v = await getGame(id);
-  } catch (e) {
-    return backToStockfish(false, e.status === 404 ? 'That game link doesn’t work: there’s no such game.' : `Couldn’t open that game: ${e.message}`);
-  }
-  // Hexagonal chess is played on its own page
-  if (v.variant !== 'chess') return location.replace(gamePath(id, v.variant) + (join ? '&join=1' : ''));
-  if (!v.you && v.status === 'waiting') {
-    const side = v.players.w.joined ? 'b' : 'w';
-    const yours = timeText(v.times[side]), theirs = timeText(v.times[otherSide(side)]);
-    const same = yours === theirs ? `${yours} each` : `you ${yours}, them ${theirs}`;
-    if (!join && !(await confirmBox(`You’re invited to play ${COLOR_NAME[side]} (${same}). Play?`, 'Play'))) return backToStockfish(true);
-    try {
-      await joinGame(id);
-      v = await getGame(id);
-    } catch (e) {
-      return backToStockfish(true, `Couldn’t join that game: ${e.message}`);
-    }
-  }
-  online = { id, you: v.you, view: v, at: performance.now(), stop: null, problem: null };
-  document.body.classList.add('online');
-  orientation = v.you === 'b' ? 'black' : 'white';
-  cardClosed = false;
-  view = null;
-  online.stop = follow(id, applyView);
-  applyView(v);
-  clockTimer = setInterval(renderClocks, 200);
-}
-
-// The game as the server sent it
-function applyView(v) {
-  if (!online || v.id !== online.id) return;
-  const wasOver = ['over', 'aborted'].includes(online.view.status) && game.history().length === v.moves.length;
-  online.view = v;
-  online.at = performance.now();
-  if (v.you) online.you = v.you;   // the stream's copy says null: it's the same for everyone
-  const have = game.history({ verbose: true }).map(m => m.from + m.to + (m.promotion || ''));
-  if (startFen() !== v.start || have.join(' ') !== v.moves.join(' ')) {
-    const g = new Chess(v.start);
-    for (const m of v.moves) g.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] });
-    game = g;
-    if (view !== null && view > v.moves.length) view = null;
-  }
-  for (const c of ['w', 'b']) game.setHeader(COLOR_NAME[c], v.players[c].name || (c === online.you ? 'You' : 'Guest'));
-  game.setHeader('Site', 'chess.pacificfish.ca');
-  player = online.you || 'w';
-  result = onlineResult(v);
-  game.setHeader('Result', result ? result.score : '*');
-  if (result && !wasOver) cardClosed = false;
-  render();
-}
-
-function onlineResult(v) {
-  if (v.status === 'aborted' && v.result?.reason === 'declined') return { score: '*', winner: null, reason: 'aborted', text: `${Them()} declined the rematch.` };
-  if (v.status === 'aborted') return { score: '*', winner: null, reason: 'aborted', text: 'The game was called off.' };
-  if (v.status !== 'over' || !v.result) return null;
-  const { winner, reason, points } = v.result, you = online.you;
-  // Hexagonal chess scores a stalemate 3/4 to the side that gave it, 1/4 to the other
-  const frac = p => ({ 0.25: '¼', 0.75: '¾' })[p] ?? String(p);
-  const score = points ? `${frac(points.w)}-${frac(points.b)}` : winner === 'w' ? '1-0' : winner === 'b' ? '0-1' : '1/2-1/2';
-  const wins = w => (w === you ? 'You win!' : you ? `${Them()} wins.` : `${COLOR_NAME[w]} wins.`);
-  const loser = winner && otherSide(winner);
-  const texts = {
-    checkmate: () => `Checkmate. ${wins(winner)}`,
-    resign: () => (loser === you ? 'You resigned.' : you ? `${Them()} resigned. You win!` : `${COLOR_NAME[loser]} resigned.`),
-    time: () => (loser === you ? 'Your time ran out.' : you ? `${Them()} ran out of time. You win!` : `${COLOR_NAME[loser]} ran out of time.`),
-    agreement: () => 'A draw, by agreement.',
-    stalemate: () => (points
-      ? `Stalemate: ${COLOR_NAME[points.w > points.b ? 'w' : 'b']} gave it, and scores ¾ to ¼.`
-      : 'Stalemate: a draw.'),
-    material: () => 'A draw: neither side has enough pieces left to checkmate.',
-    repetition: () => 'A draw by repetition: the same position came up three times.',
-    fifty: () => 'A draw by the fifty-move rule.',
-  };
-  return { score, winner, reason, text: (texts[reason] || (() => 'The game is over.'))() };
-}
-
-// Your move, at once on the board, then to the server; if it refuses (say the game ended just
-// then), the board goes back to the server's game
-async function sendMove(uci) {
-  try {
-    applyView(await act(online.id, 'move', { move: uci }));
-  } catch (e) {
-    if (!online) return;
-    online.problem = e.message;
-    try { applyView(await getGame(online.id)); } catch { render(); }
-  }
-}
-
-async function onlineAction(action, ask) {
-  if (!online) return;
-  if (ask && !(await confirmBox(ask[0], ask[1]))) return;
-  try { applyView(await act(online.id, action)); } catch (e) { online.problem = e.message; render(); }
-}
-
-function leaveOnline() {
-  if (!online) return;
-  online.stop?.();
-  board.cancelPremove();
-  clearInterval(clockTimer);
-  online = null;
-  document.body.classList.remove('online');
-  renderClocks();
-}
-
-// Back to your game against Stockfish, as it was saved
-function backToStockfish(changeAddress = true, message = null) {
-  leaveOnline();
-  if (changeAddress && location.search) history.pushState(null, '', location.pathname);
-  notice = message;
-  dropReview();
-  if (!load()) return newGame('w', 3);
-  view = null;
-  orientation = COLOR[player] || orientation;
-  render();
-  if (!result && game.turn() !== player) engineMove();
-}
-
-function onlineStatus() {
-  const v = online.view, you = online.you, turn = game.turn();
-  if (online.problem) return online.problem;
-  if (result) { const r = rematch.status(); return r ? `${result.text} ${r}` : result.text; }
-  if (v.status === 'waiting') {
-    if (!you) return 'Waiting for a second player.';
-    if (v.rematchOf) return `Waiting for ${them()} to accept the rematch.`;
-    return v.listed ? 'Waiting for an opponent: your game is in Live games. You can also send the link below.' : 'Waiting for your friend: send them the link below.';
-  }
-  let text = you ? (turn === you ? (game.inCheck() ? 'Check! Your move.' : 'Your move.') : `${Them()}’s move.`) : `${COLOR_NAME[turn]} to move.`;
-  if (you && v.drawOffer === otherSide(you)) text = `${Them()} offers a draw.`;
-  else if (you && v.drawOffer === you) text += ' You’ve offered a draw.';
-  return text;
-}
-
-function renderOnline() {
-  const box = $('online-box');
-  box.hidden = !online;
-  if (!online) return;
-  const v = online.view, you = online.you, playing = v.status === 'playing';
-  $('ob-link-row').hidden = !(you && v.status === 'waiting') || !!v.rematchOf;   // a rematch is for them only: no link to send
-  $('ob-link').value = `${location.origin}/?g=${online.id}`;
-  const theirOffer = you && playing && v.drawOffer === otherSide(you);
-  $('ob-draw').hidden = !(you && playing) || theirOffer;
-  $('ob-draw').disabled = v.drawOffer === you;
-  $('ob-draw').textContent = v.drawOffer === you ? 'Draw offered' : 'Offer draw';
-  $('ob-accept').hidden = $('ob-decline').hidden = !theirOffer;
-  $('ob-abort').hidden = !(you && (v.status === 'waiting' || (playing && v.moves.length < 2)));
-  $('ob-leave').textContent = 'Back to Stockfish';
-}
-
-// Each side's clock, counting down between the server's updates from what it last said (by this
-// device's own timer, so its clock being off doesn't matter)
-function renderClocks() {
-  const bottom = orientation === 'white' ? 'w' : 'b';
-  for (const [id, side] of [['bottom-player', bottom], ['top-player', otherSide(bottom)]]) {
-    const el = $(id).querySelector('.clock');
-    el.hidden = !online;
-    if (!online) continue;
-    const v = online.view;
-    const running = v.running === side;
-    const ms = v.clocks[side] - (running ? performance.now() - online.at : 0);
-    el.textContent = clockText(ms);
-    el.classList.toggle('running', running);
-    el.classList.toggle('low', ms < 20_000 && v.status === 'playing');
-  }
-}
-
-$('live-games').onclick = () => openLobby((id, how, variant) => {
-  if (variant !== 'chess') return location.assign(gamePath(id, variant) + (how === 'play' ? '&join=1' : ''));
-  history.pushState(null, '', `?g=${id}`);
-  openOnline(id, { join: how === 'play' });
-});
-$('play-friend').onclick = async () => {
-  const settings = await askForGame('chess');
-  if (!settings) return;
-  try {
-    const r = await createGame(settings);
-    if (settings.variant !== 'chess') return location.assign(gamePath(r.id, settings.variant));
-    history.pushState(null, '', `?g=${r.id}`);
-    await openOnline(r.id);
-  } catch (e) {
-    notice = `Couldn’t make the game: ${e.message}`;
-    render();
-  }
-};
-$('ob-copy').onclick = () => {
-  const done = () => { $('ob-copy').textContent = 'Copied!'; setTimeout(() => { $('ob-copy').textContent = 'Copy link'; }, 1500); };
-  navigator.clipboard?.writeText($('ob-link').value).then(done, () => $('ob-link').select()) ?? $('ob-link').select();
-};
-$('ob-draw').onclick = () => onlineAction('draw');
-$('ob-accept').onclick = () => onlineAction('draw');
-$('ob-decline').onclick = () => onlineAction('decline');
-$('ob-abort').onclick = () => onlineAction('abort', ['Call off this game? It won’t count for either side.', 'Call off']);
-$('ob-leave').onclick = async () => {
-  if (online && online.you && online.view.status === 'playing'
-    && !(await confirmBox('Leave this game? It goes on without you: your clock keeps running. You can come back by its link.', 'Leave'))) return;
-  backToStockfish();
-};
-addEventListener('popstate', () => {
-  const id = new URLSearchParams(location.search).get('g');
-  if (id && (!online || online.id !== id)) openOnline(id);
-  else if (!id && online) backToStockfish(false);
-});
-
-// --- Boxes -----------------------------------------------------------------------------------
-function choosePromotion() {
+// --- Boxes -----------------------------------------------------------------------------------------
+function choosePromotion(color) {
   const box = $('promotion');
-  for (const p of box.querySelectorAll('piece')) p.className = `${p.className.split(' ')[0]} ${COLOR[player]}`;
+  for (const p of box.querySelectorAll('piece')) p.className = `${p.className.split(' ')[0]} ${COLOR[color] || 'white'}`;
   return new Promise(resolve => {
     const pick = e => {
       const b = e.target.closest('button[data-piece]');
@@ -941,37 +998,6 @@ function confirmBox(text, yes) {
   });
 }
 
-function openNewGame() {
-  const box = $('new-dialog');
-  const slider = $('level');
-  slider.value = String(level);
-  box.querySelector(`input[name=side][value="${player}"]`).checked = true;
-  $('nd-eval').checked = evalBar;
-  const showLevel = () => { $('level-name').textContent = `${slider.value}: ${LEVELS[slider.value - 1].name}`; };
-  showLevel();
-  slider.oninput = showLevel;
-  // Hexagonal chess: no Stockfish, so no side or level to choose; it's played on its own page
-  const variants = box.querySelectorAll('input[name=variant]');
-  const pickVariant = () => {
-    const hex = box.querySelector('input[name=variant]:checked').value === 'hex';
-    $('nd-stockfish').hidden = hex;
-    $('nd-hex').hidden = !hex;
-  };
-  box.querySelector('input[name=variant][value="chess"]').checked = true;
-  for (const r of variants) r.onchange = pickVariant;
-  pickVariant();
-  box.returnValue = '';
-  box.addEventListener('close', () => {
-    if (box.returnValue !== 'start') return;
-    if (box.querySelector('input[name=variant]:checked').value === 'hex') return location.assign('/hex?new=1');
-    let side = box.querySelector('input[name=side]:checked').value;
-    if (side === 'random') side = Math.random() < 0.5 ? 'w' : 'b';
-    evalBar = $('nd-eval').checked;
-    newGame(side, Number(slider.value));
-  }, { once: true });
-  box.showModal();
-}
-
 function downloadPgn() {
   const blob = new Blob([game.pgn() + '\n'], { type: 'application/x-chess-pgn' });
   const a = document.createElement('a');
@@ -983,70 +1009,304 @@ function downloadPgn() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-// --- Looking back through the game -----------------------------------------------------------
+// --- Looking back through the game ---------------------------------------------------------------
 function show(ply) {
+  if (explore) {
+    // Inside your own line: step along it; stepping back past its start returns to the game
+    if (ply === Infinity) explore.at = explore.moves.length;
+    else if (ply < 0) return leaveLine();
+    else explore.at = Math.min(explore.moves.length, ply);
+    return render();
+  }
   const total = game.history().length;
   view = ply >= total ? null : Math.max(0, ply);
   render();
 }
-const shownPly = () => (view === null ? game.history().length : view);
+const shownPly = () => (explore ? explore.at : view === null ? game.history().length : view);
 
-$('first').onclick = () => show(0);
+$('first').onclick = () => (explore ? leaveLine() : show(0));
 $('prev').onclick = () => show(shownPly() - 1);
 $('next').onclick = () => show(shownPly() + 1);
 $('last').onclick = () => show(Infinity);
-$('moves').onclick = e => { const b = e.target.closest('button[data-ply]'); if (b) show(Number(b.dataset.ply)); };
+$('moves').onclick = e => { const b = e.target.closest('button[data-ply]'); if (b) { explore = null; show(Number(b.dataset.ply)); } };
 document.addEventListener('keydown', e => {
-  if (document.querySelector('dialog[open]') || e.target.closest('input, textarea, select')) return;
-  const keys = { ArrowLeft: () => show(shownPly() - 1), ArrowRight: () => show(shownPly() + 1), Home: () => show(0), End: () => show(Infinity) };
+  if (!cur || document.querySelector('dialog[open]') || e.target.closest('input, textarea, select')) return;
+  const keys = { ArrowLeft: () => show(shownPly() - 1), ArrowRight: () => show(shownPly() + 1), Home: () => (explore ? leaveLine() : show(0)), End: () => show(Infinity) };
   if (keys[e.key]) { e.preventDefault(); keys[e.key](); }
 });
 
-$('new-game').onclick = openNewGame;
-$('go-rematch').onclick = () => newGame(player, level);
 $('go-review').onclick = startReview;
 $('review-game').onclick = startReview;
 $('rv-exit').onclick = leaveReview;
 $('rv-graph').onclick = e => {
   const r = e.currentTarget.getBoundingClientRect();
+  explore = null;
   show(Math.round(((e.clientX - r.left) / r.width) * game.history().length));
 };
-// On a finished game against a person, the card's New game is the rematch (online.js)
-const rematch = rematchButtons({
-  current: () => online,
-  open: (id, variant) => {
-    if (variant !== 'chess') return location.assign(gamePath(id, variant));
-    history.pushState(null, '', gamePath(id, 'chess'));
-    openOnline(id);
-  },
-  problem: text => { if (online) online.problem = text; render(); },
-  Them,
-});
-$('go-new').onclick = () => { const a = rematch.cardAction(); if (a) rematch.click(a); else openNewGame(); };
+$('go-new').onclick = () => { const a = rematch.cardAction(); if (a) rematch.click(a); else go('/#new'); };
+$('go-again').onclick = () => startGame({ against: 'bot', color: cur.you, level: level(), evalBar: !!cur.view.evalBar });
 $('go-close').onclick = () => { cardClosed = true; render(); };
 $('undo').onclick = takeBack;
-$('flip').onclick = () => { orientation = orientation === 'white' ? 'black' : 'white'; save(); render(); };
+$('flip').onclick = () => { orientation = orientation === 'white' ? 'black' : 'white'; render(); };
 $('download').onclick = downloadPgn;
-$('resign').onclick = async () => {
-  if (online) return onlineAction('resign', [`Resign this game? ${Them()} will be given the win.`, 'Resign']);
-  if (!(await confirmBox('Resign this game? Stockfish will be given the win.', 'Resign'))) return;
-  stopEngine();
-  finish(player === 'w' ? 'b' : 'w', 'resign', 'You resigned. Stockfish wins.');
-  view = null;
-  save();
-  render();
+$('resign').onclick = resign;
+$('ob-copy').onclick = () => {
+  const done = () => { $('ob-copy').textContent = 'Copied!'; setTimeout(() => { $('ob-copy').textContent = 'Copy link'; }, 1500); };
+  navigator.clipboard?.writeText($('ob-link').value).then(done, () => $('ob-link').select()) ?? $('ob-link').select();
 };
+$('ob-draw').onclick = () => onlineAction('draw');
+$('ob-accept').onclick = () => onlineAction('draw');
+$('ob-decline').onclick = () => onlineAction('decline');
+$('ob-abort').onclick = () => onlineAction('abort', ['Call off this game? It won’t count for either side.', 'Call off']);
 
-// --- Start -----------------------------------------------------------------------------------
-const engine = new Engine();
-engine.ready.catch(engineBroke);   // e.g. its files didn't load: say so straight away, even on your move
-if (load()) {
-  render();
-  if (!result && game.turn() !== player) engineMove();   // it was Stockfish's turn when the page closed
-} else {
-  newGame('w', 3);
+// --- The places: home, New game, Live games, View games ----------------------------------------
+const VIEWS = ['home', 'new', 'live', 'games', 'game'];
+let leaving = [];   // what to stop when the page shown changes (live lists)
+function showView(name) {
+  for (const v of VIEWS) $(`v-${v}`).hidden = v !== name;
+  $('menu').hidden = name === 'home';
+  for (const a of document.querySelectorAll('#menu [data-view]')) a.classList.toggle('here', a.dataset.view === name);
+  document.body.dataset.view = name;
+  for (const stop of leaving.splice(0)) stop();
+  if (name !== 'game') closeGame();
+  // A board drawn while hidden measures 0 × 0: measure it again once it shows
+  if (name === 'game') requestAnimationFrame(() => board.redrawAll());
 }
-accounts = initAccounts({ saved, useSaved });
-// A game link (?g=...) opens that game against a person
-const linked = new URLSearchParams(location.search).get('g');
-if (linked) openOnline(linked);
+
+// Where the address says to be
+function route() {
+  const params = new URLSearchParams(location.search);
+  const id = params.get('g');
+  if (id) {
+    const join = params.get('join') === '1';
+    if (join) history.replaceState(null, '', gamePath(id, 'chess'));   // a reload shouldn't join again
+    if (!cur || cur.id !== id) openGame(id, { join });
+    return;
+  }
+  const h = location.hash.replace(/^#/, '');
+  if (h === 'new') return showNew();
+  if (h === 'live') return showLive();
+  if (h.startsWith('games')) return showGames(h === 'games/past' ? 'past' : 'live');
+  showView('home');
+}
+function go(path) { history.pushState(null, '', path); route(); }
+addEventListener('popstate', route);   // also when only the #part changes
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[data-nav]');
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+  e.preventDefault();
+  go(a.getAttribute('href'));
+});
+
+// New game: against a person (the default) or Stockfish
+function showNew() {
+  showView('new');
+  const f = $('new-form');
+  const p = prefs.new || {};
+  if (p.against) f.querySelector(`input[name=against][value="${p.against}"]`).checked = true;
+  if (p.side) f.querySelector(`input[name=side][value="${p.side}"]`).checked = true;
+  if (p.tc && f.querySelector(`input[name=tc][value="${p.tc}"]`)) f.querySelector(`input[name=tc][value="${p.tc}"]`).checked = true;
+  if (p.level) $('level').value = String(p.level);
+  $('ng-eval').checked = !!p.evalBar;
+  $('ng-error').textContent = '';
+  syncNew();
+}
+function syncNew() {
+  const f = $('new-form');
+  const bot = f.querySelector('input[name=against]:checked').value === 'bot';
+  $('ng-bot').hidden = !bot;
+  $('ng-person').hidden = bot;
+  const tc = f.querySelector('input[name=tc]:checked').value;
+  $('ng-custom').hidden = tc !== 'custom';
+  const same = $('ng-same').checked;
+  $('ng-black-row').hidden = same;
+  $('ng-w-label').textContent = same ? 'Both sides' : 'White';
+  if (same) { $('ng-b-min').value = $('ng-w-min').value; $('ng-b-inc').value = $('ng-w-inc').value; }
+  $('level-name').textContent = `${$('level').value}: ${LEVELS[$('level').value - 1].name}`;
+}
+$('new-form').addEventListener('input', syncNew);
+$('new-form').addEventListener('change', syncNew);
+$('new-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.currentTarget;
+  const against = f.querySelector('input[name=against]:checked').value;
+  const side = f.querySelector('input[name=side]:checked').value;
+  const tc = f.querySelector('input[name=tc]:checked').value;
+  prefs.new = { against, side, tc, level: Number($('level').value), evalBar: $('ng-eval').checked };
+  savePrefs();
+  let times = null;
+  if (tc === 'custom') {
+    const n = id => Number($(id).value);
+    times = { w: { minutes: n('ng-w-min'), increment: n('ng-w-inc') }, b: { minutes: n('ng-b-min'), increment: n('ng-b-inc') } };
+  } else if (tc !== 'none') {
+    const [minutes, increment] = tc.split('+').map(Number);
+    times = { w: { minutes, increment }, b: { minutes, increment } };
+  }
+  const settings = against === 'bot'
+    ? { against, color: side, level: Number($('level').value), evalBar: $('ng-eval').checked }
+    : { against, color: side, times };
+  $('ng-start').disabled = true;
+  try { await startGame(settings); } catch (err) { $('ng-error').textContent = err.message; } finally { $('ng-start').disabled = false; }
+});
+
+async function startGame(settings) {
+  const r = await createGame({ variant: 'chess', ...settings });
+  go(gamePath(r.id, 'chess'));
+}
+
+// Live games: open games waiting for an opponent, live from the server
+function showLive() {
+  showView('live');
+  const mine = new Set(Object.keys(allSeats()));
+  const show = ({ open }) => {
+    const others = open.filter(g => !mine.has(g.id) && !seatFor(g.id));
+    const own = open.length - others.length;
+    $('live-open').replaceChildren(...others.map(g => lobbyRow(g, () => go(`${gamePath(g.id, g.variant)}&join=1`))));
+    $('live-none').hidden = others.length > 0;
+    $('live-mine').hidden = !own;
+    $('live-mine').textContent = own ? `Your own waiting game${own === 1 ? ' isn’t' : 's aren’t'} shown here.` : '';
+  };
+  show({ open: [] });
+  $('live-none').hidden = true;
+  leaving.push(followLobby(show));
+}
+
+// View games: games being played (a picture of each, as it was when the page opened), and past games
+function card(g, { past = false } = {}) {
+  const a = document.createElement('a');
+  a.className = 'game-card';
+  a.href = gamePath(g.id, g.variant);
+  a.dataset.id = g.id;
+  if (g.variant === 'chess') a.dataset.nav = '';   // hex games open on their own page
+  a.append(thumb(g.variant, g.position));
+  const who = document.createElement('div');
+  who.className = 'gc-who';
+  const name = c => (g.players[c].bot ? `Stockfish ${g.players[c].level}` : g.players[c].name || '?');
+  for (const c of ['w', 'b']) {
+    const line = document.createElement('span');
+    line.className = `gc-side ${c}`;
+    if (past && g.result?.winner === c) line.classList.add('won');
+    line.textContent = name(c);
+    who.append(line);
+  }
+  const detail = document.createElement('div');
+  detail.className = 'gc-detail';
+  const kind = g.variant === 'hex' ? 'Hexagonal · ' : '';
+  const moves = `${Math.ceil(g.moves / 2)} move${Math.ceil(g.moves / 2) === 1 ? '' : 's'}`;
+  if (past) {
+    const r = g.result || {};
+    const how = { checkmate: 'checkmate', resign: 'resignation', time: 'time', agreement: 'agreement', stalemate: 'stalemate', material: 'material', repetition: 'repetition', fifty: 'fifty moves' }[r.reason] || r.reason;
+    const what = r.winner ? `${name(r.winner)} won by ${how}` : `Draw by ${how}`;
+    detail.textContent = `${kind}${what} · ${moves} · ${new Date(g.ended).toLocaleDateString()}`;
+  } else {
+    const clock = g.players.w.bot || g.players.b.bot ? 'vs Stockfish' : bothTimes(g.times);
+    detail.textContent = `${kind}${clock} · ${moves}, ${COLOR_NAME[g.turn]} to move`;
+  }
+  a.append(who, detail);
+  return a;
+}
+
+let pastNext = null, pastLoad = 0;   // pastLoad: numbers each load, so only the newest one draws
+async function showGames(tab) {
+  showView('games');
+  for (const t of document.querySelectorAll('#v-games [data-tab]')) t.setAttribute('aria-selected', String(t.dataset.tab === tab));
+  $('games-live').hidden = tab !== 'live';
+  $('games-past').hidden = tab !== 'past';
+  $('games-error').textContent = '';
+  if (tab === 'live') return loadLive();
+  $('games-past-grid').replaceChildren();
+  pastNext = null;
+  return loadPast(true);
+}
+let liveLoad = 0;
+async function loadLive() {
+  const mine = ++liveLoad;
+  $('games-live-none').hidden = true;
+  try {
+    const { games } = await liveGames();
+    if (mine !== liveLoad) return;
+    $('games-live-grid').replaceChildren(...games.map(g => card(g)));
+    $('games-live-none').hidden = $('games-live-grid').children.length > 0;
+  } catch (e) { $('games-error').textContent = `Couldn’t load the games: ${e.message}`; }
+}
+async function loadPast(fresh = false) {
+  const mine = fresh ? ++pastLoad : pastLoad;
+  $('games-more').hidden = true;
+  try {
+    const page = await pastGames(pastNext);
+    if (mine !== pastLoad) return;
+    $('games-past-grid').append(...page.games.map(g => card(g, { past: true })));
+    pastNext = page.next;
+    $('games-more').hidden = !pastNext;
+    $('games-past-none').hidden = $('games-past-grid').children.length > 0;
+  } catch (e) { $('games-error').textContent = `Couldn’t load the games: ${e.message}`; }
+}
+$('games-refresh').onclick = loadLive;
+$('games-more').onclick = () => loadPast();
+
+// Change game mode: chess here, hexagonal chess on its own page (and more, later)
+const MODES = [
+  { id: 'chess', name: 'Chess', about: 'The usual game, on 64 squares. Play a person or Stockfish.', href: '/', state: chessRules.start() },
+  { id: 'hex', name: 'Hexagonal chess', about: 'Gliński’s game on 91 hexagons, with three bishops each.', href: '/hex', state: hexRules.start() },
+];
+function openModes() {
+  const list = $('mode-list');
+  list.replaceChildren(...MODES.map(m => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `mode${m.id === 'chess' ? ' here' : ''}`;
+    b.dataset.mode = m.id;
+    const text = document.createElement('span');
+    text.className = 'mode-text';
+    const n = document.createElement('b'); n.textContent = m.name + (m.id === 'chess' ? ' (now)' : '');
+    const p = document.createElement('span'); p.textContent = m.about;
+    text.append(n, p);
+    b.append(thumb(m.id, m.state), text);
+    b.onclick = () => { if (m.id === 'chess') $('mode-box').close(); else location.assign(m.href); };
+    return b;
+  }));
+  $('mode-box').showModal();
+}
+for (const b of document.querySelectorAll('.mode-open')) b.onclick = openModes;
+$('mode-close').onclick = () => $('mode-box').close();
+
+// Coming back while a game of yours is still going: offer to carry on with it (once a visit)
+async function offerResume() {
+  let games;
+  try { games = await myGames(); } catch { return; }
+  games = games.filter(g => g.variant === 'chess' || g.variant === 'hex');
+  if (!games.length || cur) return;
+  const list = $('resume-list');
+  list.replaceChildren(...games.slice(0, 5).map(g => {
+    const li = document.createElement('li');
+    const what = document.createElement('div');
+    what.className = 'lg-what';
+    const a = document.createElement('div'); a.className = 'lg-who';
+    const opp = g.players[otherSide(g.you)];
+    a.textContent = g.status === 'waiting' ? 'Your game, waiting for an opponent' : opp.bot ? `Against Stockfish (level ${opp.level})` : `Against ${opp.name || 'Guest'}`;
+    const d = document.createElement('div'); d.className = 'lg-detail';
+    const moves = Math.ceil(g.moves / 2);
+    d.textContent = `${g.variant === 'hex' ? 'Hexagonal · ' : ''}You play ${COLOR_NAME[g.you]} · ${moves} move${moves === 1 ? '' : 's'}${g.status === 'playing' ? `, ${g.turn === g.you ? 'your move' : 'their move'}` : ''}`;
+    what.append(a, d);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'primary';
+    b.textContent = 'Resume';
+    b.onclick = () => { $('resume-box').close(); if (g.variant === 'chess') go(gamePath(g.id, 'chess')); else location.assign(gamePath(g.id, g.variant)); };
+    li.append(thumb(g.variant, g.position, g.you), what, b);
+    return li;
+  }));
+  $('resume-title').textContent = games.length === 1 ? 'Resume your game?' : 'Resume a game?';
+  $('resume-box').showModal();
+}
+$('resume-later').onclick = () => $('resume-box').close();
+
+// --- Start ---------------------------------------------------------------------------------------
+nameChip($('name-chip'));
+onName(() => { if (cur) render(); });
+(async () => {
+  const fresh = !currentName();
+  route();
+  if (fresh) await ensureName();   // first visit: choose a name, then carry on as anyone coming back
+  if (!new URLSearchParams(location.search).get('g')) offerResume();
+})();

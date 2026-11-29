@@ -9,7 +9,7 @@ import { chromium, webkit } from 'playwright';
 import { start } from '../server/server.mjs';
 
 const ENDPOINT = 'https://bugs.pacificfish.ca/api/bugs';
-const PAGES = [['/', 'chess', '#board cg-board piece'], ['/hex', 'hex', '.hex-pieces piece']];
+const PAGES = [['/', 'chess', '#v-home .tile'], ['/hex', 'hex', '.hex-pieces piece']];
 let server, base;
 before(async () => { server = await start({ port: 0, host: '127.0.0.1' }); base = `http://127.0.0.1:${server.address().port}`; });
 after(() => server.close());
@@ -26,6 +26,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     const browser = await engine.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1000, height: 760 } });
+      // Someone who has been before: the name box doesn't open over the page
+      await page.addInitScript(() => { try { localStorage.setItem('chess.name.v1', 'Bug tester'); } catch { /* about:blank */ } });
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       page.on('console', m => { if (/Content.Security.Policy|Refused to/.test(m.text())) errors.push(m.text()); });

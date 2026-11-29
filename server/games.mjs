@@ -1,13 +1,25 @@
-// Games between people, by challenge link: the server keeps the game and both clocks, and checks
-// every move with the variant's rules (site/js/variants), so nobody can play an illegal move or stop
-// their clock. Each side has a seat key: a random token their browser keeps, of which the database
-// has only a hash. A signed-in player's account also finds their seat, from any device.
+// Every game on the site, between people or against Stockfish: the server keeps the game and both
+// clocks, and checks every move with the variant's rules (site/js/variants), so nobody can play an
+// illegal move or stop their clock. Each player has a seat key: a random token their browser keeps,
+// of which the database has only a hash. Players are known by the display name they chose (any
+// name, not unique: there are no accounts).
 //
-// Clocks: each side has its own time control (base and increment). A side's clock runs only on its
-// turn, and no clock runs before White's first move. After each move the mover's time is reduced by
-// how long they took, then their increment is added. Running out is a loss, checked by a timer so
-// the flag falls even if nobody moves (simplified: FIDE would make it a draw when the other side
-// couldn't possibly checkmate).
+// Against Stockfish: Stockfish runs in the player's browser, which sends its moves too (the seat
+// key plays both sides). There's no clock, and the player may take moves back.
+//
+// Clocks (games between people, when they have one): each side has its own time control (base and
+// increment). A side's clock runs only on its turn, and no clock runs before White's first move.
+// After each move the mover's time is reduced by how long they took, then their increment is added.
+// Running out is a loss, checked by a timer so the flag falls even if nobody moves (simplified: FIDE
+// would make it a draw when the other side couldn't possibly checkmate).
+//
+// How long games are kept (sweep(), hourly):
+//   finished games: 90 days after they ended (View games > Past games)
+//   a game nobody has played or opened for 24 hours, with no clock to end it (every Stockfish game;
+//     games between people with no clock, or whose clock hasn't started): deleted, never shown as past
+//   called-off games, and games still waiting for an opponent: a day
+// A game is shown as being played (View games > Live) while a player has moved or had it open in the
+// last 30 minutes.
 import { randomBytes, createHash } from 'node:crypto';
 import { variant } from '../site/js/variants/index.js';
 
@@ -18,13 +30,29 @@ export class GameError extends Error {
 const hash = token => createHash('sha256').update(token).digest('hex');
 const other = c => (c === 'w' ? 'b' : 'w');
 const COLOURS = ['w', 'b'];
+const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+export const KEEP = { finished: 90 * DAY, idle: DAY, live: 30 * MINUTE, waiting: DAY, listed: HOUR, aborted: DAY };
 // Time controls, per side: 30 seconds to 3 hours, plus 0 to 3 minutes a move
 const LIMITS = { minMinutes: 0.5, maxMinutes: 180, maxIncrement: 180 };
+export const NAME = { min: 3, max: 16 };
 
+// A display name: 3 to 16 characters (letters of any language, numbers, spaces, punctuation), with
+// spaces at the ends dropped and runs of them made one. Anyone may use any name.
+export function checkName(name) {
+  const clean = typeof name === 'string' ? name.normalize('NFC').replace(/\s+/g, ' ').trim() : '';
+  const length = [...clean].length;
+  if (length < NAME.min || length > NAME.max || /\p{C}/u.test(clean)) {
+    throw new GameError(400, `Names are ${NAME.min} to ${NAME.max} characters.`);
+  }
+  return clean;
+}
+
+// null: no clock. Otherwise each side's { base, inc } in milliseconds.
 function checkTimes(times) {
+  if (times == null) return null;
   const out = {};
   for (const c of COLOURS) {
-    const t = times && times[c];
+    const t = times[c];
     const minutes = Number(t && t.minutes), increment = Number(t && t.increment);
     if (!(minutes >= LIMITS.minMinutes && minutes <= LIMITS.maxMinutes) || !(increment >= 0 && increment <= LIMITS.maxIncrement)) {
       throw new GameError(400, `Time controls are ${LIMITS.minMinutes * 60} seconds to ${LIMITS.maxMinutes / 60} hours, plus 0 to ${LIMITS.maxIncrement} seconds a move.`);
@@ -45,7 +73,8 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
   const rules = g => variant(g.variant);
   const position = g => rules(g).replay(g.start, g.moves);
   const turnOf = g => rules(g).turn(position(g).states.at(-1));
-  const nameOf = id => (id == null ? null : db.prepare('SELECT name FROM accounts WHERE id = ?').get(id)?.name ?? null);
+  const timed = g => g.w_base > 0;
+  const seated = (g, c) => !!g[`${c}_seat`] || g.bot === c;
 
   // Time left for a side right now: its stored time, less the running turn if it's its turn
   function left(g, c, t = now()) {
@@ -55,7 +84,9 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
   }
 
   function save(g, fields) {
-    Object.assign(g, fields, { updated: now() });
+    const t = now();
+    if (fields.status === 'over' && g.status !== 'over') fields.ended = t;
+    Object.assign(g, fields, { updated: t });
     const cols = Object.keys(fields).concat('updated');
     const value = k => (k === 'moves' || k === 'result' ? (g[k] == null ? null : JSON.stringify(g[k])) : g[k]);
     db.prepare(`UPDATE games SET ${cols.map(k => `${k} = ?`).join(', ')} WHERE id = ?`).run(...cols.map(value), g.id);
@@ -82,40 +113,54 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
     return true;
   }
 
-  // Which side the caller plays: by their seat key, or by their account
-  function seatOf(g, seat, account) {
-    if (typeof seat === 'string' && seat) {
-      const h = hash(seat);
-      for (const c of COLOURS) if (g[`${c}_seat`] === h) return c;
-    }
-    if (account) for (const c of COLOURS) if (g[`${c}_account`] === account.id) return c;
+  // Which side the caller plays, by their seat key
+  function seatOf(g, seat) {
+    if (typeof seat !== 'string' || !seat) return null;
+    const h = hash(seat);
+    for (const c of COLOURS) if (g[`${c}_seat`] === h) return c;
     return null;
   }
 
-  function mustPlay(g, seat, account) {
-    const c = seatOf(g, seat, account);
+  function mustPlay(g, seat) {
+    const c = seatOf(g, seat);
     if (!c) throw new GameError(403, 'You’re not playing in this game.');
     if (g.status !== 'playing') throw new GameError(409, 'This game isn’t being played.');
     return c;
   }
 
-  // What everyone may see (the players, and later anyone watching): never the seat keys
+  const players = g => Object.fromEntries(COLOURS.map(c => [c, g.bot === c
+    ? { name: 'Stockfish', bot: true, level: g.level, joined: true }
+    : { name: g[`${c}_name`], bot: false, joined: !!g[`${c}_seat`] }]));
+  const times = g => (timed(g) ? Object.fromEntries(COLOURS.map(c => [c, { base: g[`${c}_base`], inc: g[`${c}_inc`] }])) : null);
+
+  // What everyone may see (the players, and anyone watching): never the seat keys
   function view(g, you = null) {
     const t = now();
     const turn = turnOf(g);
     return {
       id: g.id, variant: g.variant, start: g.start, moves: g.moves, status: g.status, result: g.result,
-      listed: !!g.listed,   // in Live games (open to anyone), or by link only
-      evalBar: !!g.eval_bar,   // the evaluation bar shown during play, to everyone (the maker's choice)
+      bot: g.bot, level: g.level,
+      evalBar: !!g.eval_bar,   // a Stockfish game: its player chose to see the evaluation bar
       drawOffer: g.draw_offer, turn,
-      players: Object.fromEntries(COLOURS.map(c => [c, { name: nameOf(g[`${c}_account`]), joined: !!g[`${c}_seat`] || g[`${c}_account`] != null }])),
-      times: Object.fromEntries(COLOURS.map(c => [c, { base: g[`${c}_base`], inc: g[`${c}_inc`] }])),
-      clocks: Object.fromEntries(COLOURS.map(c => [c, left(g, c, t)])),
+      players: players(g),
+      times: times(g),   // null: no clock
+      clocks: timed(g) ? Object.fromEntries(COLOURS.map(c => [c, left(g, c, t)])) : null,
       running: g.status === 'playing' && g.turn_started != null ? turn : null,
-      serverNow: t,
+      serverNow: t, created: g.created, ended: g.ended,
       you,
       rematch: rematchOf(g),
       rematchOf: g.rematch_of || null,   // on a rematch: the game it follows
+      invitee: inviteeOf(g),             // on a rematch: the name of the player it's for
+    };
+  }
+
+  // A game in a list (Live games, View games): who, how it stands, and the position now
+  function card(g) {
+    const played = position(g);
+    return {
+      id: g.id, variant: g.variant, status: g.status, result: g.result, players: players(g), times: times(g),
+      moves: g.moves.length, turn: rules(g).turn(played.states.at(-1)), position: played.states.at(-1),
+      created: g.created, ended: g.ended, active: g.active,
     };
   }
 
@@ -128,71 +173,121 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
     let r;
     try { r = load(g.rematch); } catch { return null; }
     // While it waits, the one seat taken is the offerer's: the other side is the one on offer
-    const offerer = COLOURS.find(c => r[`${c}_seat`] || r[`${c}_account`] != null) || 'w';
+    const offerer = COLOURS.find(c => r[`${c}_seat`]) || 'w';
     return {
       id: r.id, variant: r.variant, by: r.rematch_by, status: r.status, reason: r.result?.reason ?? null,
-      times: Object.fromEntries(COLOURS.map(c => [c, { base: r[`${c}_base`], inc: r[`${c}_inc`] }])),
+      times: times(r),
       side: r.status === 'waiting' ? other(offerer) : null,   // the side waiting for the other player
     };
   }
 
+  // A rematch is for the other player of the game it follows: their name there
+  function inviteeOf(g) {
+    if (!g.rematch_of || !g.rematch_by) return null;
+    try { return load(g.rematch_of)[`${other(g.rematch_by)}_name`] || null; } catch { return null; }
+  }
+
   // Is the caller the player a rematch is waiting for: the other side of the game it follows?
-  function invited(r, proof, account) {
+  function invited(r, proof) {
     if (!r.rematch_of) return true;
     let old;
     try { old = load(r.rematch_of); } catch { return false; }
-    return seatOf(old, proof, account) === other(r.rematch_by);
+    return seatOf(old, proof) === other(r.rematch_by);
   }
 
+  // Deleting what's no longer kept (see the top of this file)
+  function sweep() {
+    const t = now();
+    const gone = db.prepare(`DELETE FROM games WHERE
+        (status = 'over' AND ended < ?)
+        OR (status = 'aborted' AND updated < ?)
+        OR (status = 'waiting' AND created < ?)
+        OR (status = 'playing' AND active < ? AND (bot IS NOT NULL OR w_base = 0 OR turn_started IS NULL))
+      RETURNING id`).all(t - KEEP.finished, t - KEEP.aborted, t - KEEP.waiting, t - KEEP.idle);
+    for (const { id } of gone) { clearTimeout(timers.get(id)); timers.delete(id); }
+    return gone.length;
+  }
+  sweep();
+  const sweeper = setInterval(sweep, HOUR);
+  sweeper.unref?.();
+
   // Games still being played when the server starts again get their timers back
-  for (const r of db.prepare("SELECT id FROM games WHERE status = 'playing'").all()) {
+  for (const r of db.prepare("SELECT id FROM games WHERE status = 'playing' AND turn_started IS NOT NULL").all()) {
     try { const g = load(r.id); if (!flag(g.id)) schedule(g); } catch { /* skip a broken one */ }
   }
 
-  return {
-    get(id, seat, account) { const g = load(id); return view(g, seatOf(g, seat, account)); },
+  // Too idle to carry on (a day with no move and nobody there), though not swept yet
+  const stale = g => g.status === 'playing' && g.active < now() - KEEP.idle && (g.bot || !timed(g) || g.turn_started == null);
 
-    // listed: shown in Live games, for anyone to join (and, once playing, to watch); evalBar: both
-    // players (and watchers) see the evaluation bar during the game
-    create({ variant: variantId = 'chess', color = 'random', times, account = null, listed = false, evalBar = false }) {
+  function insert(fields) {
+    const cols = Object.keys(fields);
+    db.prepare(`INSERT INTO games (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map(k => fields[k]));
+  }
+
+  return {
+    // seat: the caller's seat key, if any. A player opening their game counts as being there.
+    get(id, seat) {
+      const g = load(id);
+      const you = seatOf(g, seat);
+      if (you && stale(g)) throw new GameError(410, 'That game was left for over a day, so it has ended.');
+      if (you && g.status === 'playing') { db.prepare('UPDATE games SET active = ? WHERE id = ?').run(now(), g.id); g.active = now(); }
+      return view(g, you);
+    },
+
+    // A game between people (against: 'person'): waiting for an opponent, in Live games unless it's a
+    // rematch. Against Stockfish (against: 'bot'): being played at once. times: null for no clock.
+    create({ variant: variantId = 'chess', against = 'person', color = 'random', times: tc = null, level = 3, evalBar = false, name, rematchOf = null, rematchBy = null }) {
       const v = variant(variantId);
       if (!v) throw new GameError(400, 'That isn’t a game this site plays.');
       if (!['w', 'b', 'random'].includes(color)) throw new GameError(400, 'Choose White, Black or random.');
-      const tc = checkTimes(times);
+      if (!['person', 'bot'].includes(against)) throw new GameError(400, 'Play a person or Stockfish.');
+      const bot = against === 'bot';
+      if (bot && v.id !== 'chess') throw new GameError(400, 'Stockfish only plays chess.');
+      const lv = Number(level);
+      if (bot && !(Number.isInteger(lv) && lv >= 1 && lv <= 10)) throw new GameError(400, 'Stockfish’s levels are 1 to 10.');
+      const clock = bot ? null : checkTimes(tc);
+      const you = checkName(name);
       const side = color === 'random' ? (randomBytes(1)[0] & 1 ? 'w' : 'b') : color;
       const id = randomBytes(9).toString('base64url');   // 12 characters: not guessable
       const seat = randomBytes(24).toString('base64url');
       const t = now();
-      db.prepare(`INSERT INTO games (id, variant, start, status, ${side}_seat, ${side}_account, w_base, w_inc, b_base, b_inc, w_left, b_left, created, updated, listed, eval_bar)
-                  VALUES (?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, v.id, v.start(), hash(seat), account ? account.id : null, tc.w.base, tc.w.inc, tc.b.base, tc.b.inc, tc.w.base, tc.b.base, t, t, listed ? 1 : 0, evalBar ? 1 : 0);
+      const ms = c => (clock ? clock[c] : { base: 0, inc: 0 });
+      insert({
+        id, variant: v.id, start: v.start(), status: bot ? 'playing' : 'waiting',
+        [`${side}_seat`]: hash(seat), [`${side}_name`]: you,
+        bot: bot ? other(side) : null, level: bot ? lv : null, eval_bar: bot && evalBar ? 1 : 0,
+        w_base: ms('w').base, w_inc: ms('w').inc, b_base: ms('b').base, b_inc: ms('b').inc, w_left: ms('w').base, b_left: ms('b').base,
+        created: t, updated: t, active: t, rematch_of: rematchOf, rematch_by: rematchBy,
+      });
       changed(id);
       return { id, seat, color: side };
     },
 
     // proof: for a rematch, the joiner's seat key in the game it follows (only its other player may join)
-    join(id, seat, account = null, proof = null) {
+    join(id, seat, name, proof = null) {
       const g = load(id);
-      const already = seatOf(g, seat, account);
-      if (already) return { seat: null, color: already };   // you're in it already (your other tab, or your account)
+      const already = seatOf(g, seat);
+      if (already) return { seat: null, color: already };   // you're in it already (your other tab)
       if (g.status !== 'waiting') throw new GameError(409, 'Someone has already taken the other side of this game.');
-      if (!invited(g, proof, account)) throw new GameError(403, 'This rematch is for the other player of the last game.');
-      const open = COLOURS.find(c => !g[`${c}_seat`] && g[`${c}_account`] == null);
+      if (!invited(g, proof)) throw new GameError(403, 'This rematch is for the other player of the last game.');
+      const you = checkName(name);
+      const open = COLOURS.find(c => !seated(g, c));
       const key = randomBytes(24).toString('base64url');
-      save(g, { status: 'playing', [`${open}_seat`]: hash(key), [`${open}_account`]: account ? account.id : null });
+      save(g, { status: 'playing', [`${open}_seat`]: hash(key), [`${open}_name`]: you, active: now() });
       if (g.rematch_of) changed(g.rematch_of);   // the last game's page shows the rematch as accepted
       return { seat: key, color: open };
     },
 
-    // A rematch, offered by a player of a finished game: a new game (by link only, never listed)
-    // with the offerer seated, which only this game's other player may join. Its settings are
+    // A rematch, offered by a player of a finished game between people: a new game (never in Live
+    // games) with the offerer seated, which only this game's other player may join. Its settings are
     // chosen afresh: game, side and both time controls.
-    rematch(id, seat, account, { variant: variantId, color, times, evalBar = false } = {}) {
+    rematch(id, seat, { variant: variantId, color, times: tc, name } = {}) {
       const g = load(id);
-      const c = seatOf(g, seat, account);
+      const c = seatOf(g, seat);
       if (!c) throw new GameError(403, 'You’re not playing in this game.');
+      if (g.bot) throw new GameError(409, 'Against Stockfish, just start a new game.');
       if (!['over', 'aborted'].includes(g.status)) throw new GameError(409, 'A rematch can be offered once the game is over.');
-      if (!COLOURS.every(s => g[`${s}_seat`] || g[`${s}_account`] != null)) throw new GameError(409, 'Nobody else joined this game: there’s no one to offer a rematch to.');
+      if (!COLOURS.every(s => seated(g, s))) throw new GameError(409, 'Nobody else joined this game: there’s no one to offer a rematch to.');
       if (g.rematch) {
         const r = load(g.rematch);
         if (r.status === 'waiting') {
@@ -200,55 +295,72 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
         }
         if (r.status !== 'aborted') throw new GameError(409, 'The rematch has been played: offer the next one from its own page.');
       }
-      const made = this.create({ variant: variantId, color, times, account, listed: false, evalBar });
-      db.prepare('UPDATE games SET rematch_of = ?, rematch_by = ? WHERE id = ?').run(g.id, c, made.id);
+      const made = this.create({ variant: variantId, color, times: tc, name, rematchOf: g.id, rematchBy: c });
       save(g, { rematch: made.id });   // both players' pages see the offer
       return { ...made, variant: load(made.id).variant };
     },
 
     // Declining a rematch offered to you (proof: your seat key in the game it follows)
-    refuse(id, proof, account) {
+    refuse(id, proof) {
       const r = load(id);
       if (!r.rematch_of || r.status !== 'waiting') throw new GameError(409, 'There’s no rematch offer to decline.');
-      if (!invited(r, proof, account)) throw new GameError(403, 'This rematch is for the other player of the last game.');
+      if (!invited(r, proof)) throw new GameError(403, 'This rematch is for the other player of the last game.');
       save(r, { status: 'aborted', result: { winner: null, reason: 'declined' }, turn_started: null, draw_offer: null });
       changed(r.rematch_of);
       return view(r, null);
     },
 
-    move(id, seat, account, move) {
+    // A move by the player whose turn it is; in a game against Stockfish, the player's browser sends
+    // Stockfish's moves too
+    move(id, seat, move) {
       const g = load(id);
-      const c = mustPlay(g, seat, account);
+      const c = mustPlay(g, seat);
+      if (stale(g)) throw new GameError(410, 'That game was left for over a day, so it has ended.');
       if (flag(id)) throw new GameError(409, 'Your time ran out.');
-      if (turnOf(g) !== c) throw new GameError(409, 'It’s not your turn.');
+      const turn = turnOf(g);
+      if (turn !== c && g.bot !== turn) throw new GameError(409, 'It’s not your turn.');
       const played = rules(g).replay(g.start, [...g.moves, move]);
       if (played.error) throw new GameError(400, 'That isn’t a legal move.');
       const t = now();
-      // The mover's time: less this turn (once clocks run), plus their increment
-      const mine = g.turn_started == null ? g[`${c}_left`] : g[`${c}_left`] - (t - g.turn_started) + g[`${c}_inc`];
       const over = played.result;
-      save(g, {
-        moves: [...g.moves, move], [`${c}_left`]: mine, draw_offer: null,
-        turn_started: over ? null : t,            // after any move the other side's clock runs (White's first starts it)
-        ...(over && { status: 'over', result: over }),
-      });
+      const fields = { moves: [...g.moves, move], draw_offer: null, active: t, ...(over && { status: 'over', result: over }) };
+      if (timed(g)) {
+        // The mover's time: less this turn (once clocks run), plus their increment
+        fields[`${c}_left`] = g.turn_started == null ? g[`${c}_left`] : g[`${c}_left`] - (t - g.turn_started) + g[`${c}_inc`];
+        fields.turn_started = over ? null : t;   // after any move the other side's clock runs (White's first starts it)
+      }
+      save(g, fields);
       return view(g, c);
     },
 
-    resign(id, seat, account) {
+    // Against Stockfish: back to before the player's last move
+    undo(id, seat) {
       const g = load(id);
-      const c = mustPlay(g, seat, account);
+      const c = mustPlay(g, seat);
+      if (!g.bot) throw new GameError(409, 'Moves can only be taken back against Stockfish.');
+      const { states } = position(g);
+      let n = g.moves.length;
+      while (n > 0) { n--; if (rules(g).turn(states[n]) === c) break; }
+      if (n === g.moves.length) throw new GameError(409, 'There’s no move of yours to take back.');
+      save(g, { moves: g.moves.slice(0, n), active: now() });
+      return view(g, c);
+    },
+
+    resign(id, seat) {
+      const g = load(id);
+      const c = mustPlay(g, seat);
       if (flag(id)) return view(load(id), c);
-      const fields = { status: 'over', result: { winner: other(c), reason: 'resign' }, draw_offer: null };
+      const fields = { status: 'over', result: { winner: other(c), reason: 'resign' }, draw_offer: null, active: now() };
       if (g.turn_started != null) fields[`${turnOf(g)}_left`] = left(g, turnOf(g));   // the clock stops where it was
       save(g, { ...fields, turn_started: null });
       return view(g, c);
     },
 
     // Offering a draw; offering when the other side already has is accepting
-    offerDraw(id, seat, account) {
+    offerDraw(id, seat) {
       const g = load(id);
-      const c = mustPlay(g, seat, account);
+      const c = mustPlay(g, seat);
+      if (g.bot) throw new GameError(409, 'Stockfish doesn’t take draw offers.');
       if (g.draw_offer === other(c)) {
         const fields = { status: 'over', result: { winner: null, reason: 'agreement' }, draw_offer: null };
         if (g.turn_started != null) fields[`${turnOf(g)}_left`] = left(g, turnOf(g));
@@ -257,19 +369,20 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
       return view(g, c);
     },
 
-    declineDraw(id, seat, account) {
+    declineDraw(id, seat) {
       const g = load(id);
-      const c = mustPlay(g, seat, account);
+      const c = mustPlay(g, seat);
       if (g.draw_offer === other(c)) save(g, { draw_offer: null });
       return view(g, c);
     },
 
-    // Calling it off: a game nobody has joined, or one where both sides haven't moved yet
-    abort(id, seat, account) {
+    // Calling it off: a game nobody has joined, one where both sides haven't moved yet, or (leaving
+    // it) a game against Stockfish at any point. It isn't kept.
+    abort(id, seat) {
       const g = load(id);
-      const c = seatOf(g, seat, account);
+      const c = seatOf(g, seat);
       if (!c) throw new GameError(403, 'You’re not playing in this game.');
-      if (!(g.status === 'waiting' || (g.status === 'playing' && g.moves.length < 2))) {
+      if (!(g.status === 'waiting' || (g.status === 'playing' && (g.bot || g.moves.length < 2)))) {
         throw new GameError(409, 'A game can only be called off before both sides have moved.');
       }
       save(g, { status: 'aborted', result: { winner: null, reason: 'aborted' }, turn_started: null, draw_offer: null });
@@ -277,28 +390,60 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {} } = {
       return view(g, c);
     },
 
-    // Live games: listed games waiting for an opponent, and listed games being played. A waiting
-    // game shows only while its maker's page is still open (present(id): the server knows, as that
-    // page holds the game's live stream), so nobody joins a game whose maker has gone; and only for
-    // an hour. A game being played shows while there's been a move or more in the last half hour.
+    // The games of yours still going, for "Resume your game?": seats is { id: seat key } from the
+    // browser. Newest first.
+    mine(seats) {
+      if (!seats || typeof seats !== 'object') return [];
+      const out = [];
+      for (const [id, seat] of Object.entries(seats).slice(-50)) {
+        let g;
+        try { g = load(id); } catch { continue; }
+        const you = seatOf(g, seat);
+        if (!you || !['playing', 'waiting'].includes(g.status) || stale(g)) continue;
+        if (g.status === 'waiting' && g.created < now() - KEEP.listed) continue;
+        out.push({ ...card(g), you });
+      }
+      return out.sort((a, b) => b.active - a.active);
+    },
+
+    // Live games: games waiting for an opponent, for anyone to join (rematches are for one player
+    // only, so never). A waiting game shows only while its maker's page is still open (present(id):
+    // the server knows, as that page holds the game's live stream), so nobody joins a game whose
+    // maker has gone; and only for an hour.
     lobby(present = () => true) {
       const t = now();
-      const name = id => nameOf(id) || 'Guest';
-      const times = g => Object.fromEntries(COLOURS.map(c => [c, { base: g[`${c}_base`], inc: g[`${c}_inc`] }]));
-      const open = db.prepare("SELECT * FROM games WHERE status = 'waiting' AND listed = 1 AND created > ? ORDER BY created DESC LIMIT 100")
-        .all(t - 3_600_000).filter(g => present(g.id)).slice(0, 50).map(g => {
-          const maker = g.w_seat || g.w_account != null ? 'w' : 'b';
-          return { id: g.id, variant: g.variant, by: name(g[`${maker}_account`]), side: other(maker), times: times(g), created: g.created, evalBar: !!g.eval_bar };
+      const open = db.prepare("SELECT * FROM games WHERE status = 'waiting' AND rematch_of IS NULL AND created > ? ORDER BY created DESC LIMIT 100")
+        .all(t - KEEP.listed).filter(g => present(g.id)).slice(0, 50).map(r => {
+          const g = load(r.id);
+          const maker = g.w_seat ? 'w' : 'b';
+          return { id: g.id, variant: g.variant, by: g[`${maker}_name`], side: other(maker), times: times(g), created: g.created };
         });
-      const live = db.prepare("SELECT * FROM games WHERE status = 'playing' AND listed = 1 AND updated > ? ORDER BY updated DESC LIMIT 50")
-        .all(t - 1_800_000).map(g => {
-          const moves = JSON.parse(g.moves);
-          return { id: g.id, variant: g.variant, players: { w: name(g.w_account), b: name(g.b_account) }, times: times(g), moves: moves.length, turn: turnOf({ ...g, moves }), evalBar: !!g.eval_bar };
-        });
-      return { open, live, serverNow: t };
+      return { open, serverNow: t };
+    },
+
+    // View games > Live: every game being played, with its position now
+    live() {
+      const t = now();
+      const rows = db.prepare("SELECT id FROM games WHERE status = 'playing' AND active > ? ORDER BY active DESC LIMIT 60").all(t - KEEP.live);
+      return { games: rows.map(r => card(load(r.id))), serverNow: t };
+    },
+
+    // View games > Past: finished games, newest first, a page at a time. before: the `next` of the
+    // page before ("ended:id"), to carry on from.
+    past({ before = null, limit = 24, variant: v = null } = {}) {
+      const n = Math.min(60, Math.max(1, Number(limit) || 24));
+      let end = Infinity, id = '';
+      if (typeof before === 'string' && /^\d+:[\w-]{1,20}$/.test(before)) [end, id] = [Number(before.split(':')[0]), before.split(':')[1]];
+      const rows = db.prepare(`SELECT id, ended FROM games WHERE status = 'over' AND (ended < ? OR (ended = ? AND id < ?))
+          ${v ? 'AND variant = ?' : ''} ORDER BY ended DESC, id DESC LIMIT ?`)
+        .all(end === Infinity ? Number.MAX_SAFE_INTEGER : end, end === Infinity ? -1 : end, id, ...(v ? [v] : []), n + 1);
+      const more = rows.length > n;
+      const page = rows.slice(0, n);
+      return { games: page.map(r => card(load(r.id))), next: more ? `${page.at(-1).ended}:${page.at(-1).id}` : null };
     },
 
     flag,
-    stop() { for (const t of timers.values()) clearTimeout(t); timers.clear(); },
+    sweep,
+    stop() { for (const t of timers.values()) clearTimeout(t); timers.clear(); clearInterval(sweeper); },
   };
 }
