@@ -32,8 +32,18 @@
     </div>
   </header>
 
-  <!-- Home: the four places -->
-  <main id="v-home" class="view home" hidden>
+  <!-- Home: the mode's board (just to look at), exactly where a game's board goes, and the four
+       places where a game's panel goes. The rows above and below the board stand for the players'. -->
+  <main id="v-home" class="view layout home" hidden>
+    <section class="play" aria-hidden="true">
+      <div class="player"><span class="clock">0:00</span></div>
+      <div class="board-box">
+        <div id="home-board" class="board"></div>
+        <div id="home-hexboard" hidden></div>
+      </div>
+      <div class="player"><span class="clock">0:00</span></div>
+    </section>
+    <aside class="home-side">
     <h1 class="home-title" id="home-title">Chess</h1>
     <div class="tiles">
       <a class="tile primary" href="/#new" data-nav data-place="#new"><b>New game</b><span id="tile-new-sub">Play a person, Stockfish, or two players here</span></a>
@@ -41,6 +51,7 @@
       <a class="tile" href="/#past" data-nav data-place="#past"><b>Past games</b><span>Replay and review finished games</span></a>
       <button type="button" class="tile mode-open"><b>Change game mode</b><span id="mode-now">Now: Chess</span></button>
     </div>
+    </aside>
   </main>
 
   <!-- New game -->
