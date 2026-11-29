@@ -233,7 +233,10 @@ body.online .actions #live-games { display: none; }
   margin-left: 10px; padding: 3px 9px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line);
   font-variant-numeric: tabular-nums; font-weight: 800; font-size: 1.05rem; color: var(--muted);
 }
-.player .clock[hidden] { display: none; }
+/* A game without a clock keeps a clock's room (unseen), so the board sits in the same place in every
+   game, and on the home page */
+.player .clock[hidden] { display: inline-block; visibility: hidden; width: 0; margin-left: 0; padding-left: 0; padding-right: 0; border-left-width: 0; border-right-width: 0; overflow: hidden; }
+.player .clock:empty::before { content: "0:00"; }
 .player .clock.running { background: var(--light-sq); color: #10232d; border-color: var(--light-sq); }
 .player .clock.low { background: var(--danger); color: #fff; border-color: var(--danger); }
 .player .taken { margin-left: auto; }
@@ -417,7 +420,6 @@ body.reviewing #auto-turn-row, body.reviewing #bot-row, body.reviewing .hex-rule
 .menu a:hover, .menu button:hover { border-color: var(--accent); transform: translateY(-1px); }
 .menu a.here { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 
-.home { flex: 1; width: min(520px, 100%); margin: 0 auto; padding: 8px 16px 24px; }
 .home-title { margin: 8px 0 18px; font-size: 1.6rem; }
 .tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }   /* one above the other */
 .tile {
@@ -544,7 +546,7 @@ body.no-game #v-game .play, body.no-game #v-game .panel > :not(#status) { displa
 body .top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
 body .top .top-right { justify-self: end; grid-column: 3; }   /* (column 3 even on home, where the menu is hidden) */
 .top .menu { padding: 0; }
-#v-game.layout { align-content: safe center; padding-top: 8px; }
+#v-game.layout, #v-home.layout { align-content: safe center; padding-top: 8px; }
 @media (max-width: 860px) {
   body .top { grid-template-columns: 1fr auto; row-gap: 10px; }
   body .top .top-right { grid-column: 2; }
@@ -552,10 +554,22 @@ body .top .top-right { justify-self: end; grid-column: 3; }   /* (column 3 even 
 }
 
 /* One page for every mode (Nov 29): the square board or the hex board, whichever the mode uses */
-#board[hidden], #hexboard[hidden] { display: none !important; }
+#board[hidden], #hexboard[hidden], #home-board[hidden], #home-hexboard[hidden] { display: none !important; }
 #v-new [hidden], .panel [hidden] { display: none !important; }
-#v-game .hexboard { width: calc(min(calc(100vw - 32px), calc((100vh - 205px) * 19 / 21.2), 720px) - var(--bar)); }
+#v-game .hexboard, #v-home .hexboard { width: calc(min(calc(100vw - 32px), calc((100vh - 205px) * 19 / 21.2), 720px) - var(--bar)); }
 @media (max-width: 760px) {
-  #v-game .hexboard { width: calc(min(calc(100vw - 32px), 680px) - var(--bar)); }
+  #v-game .hexboard, #v-home .hexboard { width: calc(min(calc(100vw - 32px), 680px) - var(--bar)); }
 }
 .menu .mode-open .narrow-only { display: none; }
+
+/* Home (Nov 29): the mode's board where a game's board goes, at the same size, and the four places
+   where its panel goes. The menu keeps its room in the header (unseen), so the header, and with it
+   the board, sit exactly as on a game's page; on narrow screens, where the menu has its own row, it goes. */
+.home-side { display: flex; flex-direction: column; }
+.home-side .home-title { margin: 0 0 14px; }
+#home-board, #home-hexboard { pointer-events: none; }   /* just to look at */
+#v-home .player { visibility: hidden; }   /* there only for their height (a clock's), so the board sits as in a game */
+body[data-view="home"] .top .menu { visibility: hidden; }
+@media (max-width: 860px) {
+  body[data-view="home"] .top .menu { display: none; }
+}

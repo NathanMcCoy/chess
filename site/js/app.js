@@ -1171,17 +1171,28 @@ function setMode(id) {
 }
 
 // --- The places: home, New game, Live games, Past games ------------------------------------------
+// Home's board: the mode's own, in its starting position, made the first time each is shown
+const homeBoards = {};
+function showHomeBoard() {
+  for (const m of Object.values(MODES)) $(`home-${m.boardId}`).hidden = m !== mode;
+  homeBoards[mode.id] ||= mode.makeBoard($(`home-${mode.boardId}`), () => {});
+  const b = homeBoards[mode.id];
+  b.set({ state: mode.rules.start(), orientation: 'w', last: null, check: null, color: undefined, dests: {} });
+  requestAnimationFrame(() => b.redraw());
+}
+
 const VIEWS = ['home', 'new', 'live', 'past', 'game'];
 let leaving = [];   // what to stop when the page shown changes (live lists)
 function showView(name) {
   for (const v of VIEWS) $(`v-${v}`).hidden = v !== name;
-  $('menu').hidden = name === 'home';
+  $('menu').hidden = false;   // on home it keeps its room, unseen (app.css)
   for (const a of document.querySelectorAll('#menu [data-view]')) a.classList.toggle('here', a.dataset.view === name);
   document.body.dataset.view = name;
   for (const stop of leaving.splice(0)) stop();
   if (name !== 'game') closeGame();
   // A board drawn while hidden measures 0 × 0: measure it again once it shows
   if (name === 'game') requestAnimationFrame(() => board.redraw());
+  if (name === 'home') showHomeBoard();
 }
 
 // Where the address says to be

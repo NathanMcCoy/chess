@@ -900,6 +900,11 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   check(who, (await page.locator('#v-home .tile.primary').getAttribute('href')) === '/hex#new', 'and its links stay in hexagonal chess', await page.locator('#v-home .tile.primary').getAttribute('href'));
   const icons = await iconProblems(page);
   check(who, !icons, 'the site’s icon loads here too', icons);
+  // Home shows the mode's board exactly where a game's board goes (on computers; phones hide the menu there)
+  const where = sel => page.locator(sel).evaluate(e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(','); });
+  const homeBoard = await where('#home-hexboard');
+  check(who, (await page.locator('#home-hexboard polygon[data-cell]').count()) === 91 && (await page.locator('#home-hexboard .hex-pieces piece').count()) === 36 && await page.locator('#home-board').isHidden(),
+    'home shows the hex board in its starting position');
 
   // New game: the same choices as square chess, with the site's bot, and two players on one device
   await page.locator('.tile.primary').click();
@@ -918,6 +923,7 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   await hexPieces(page).first().waitFor();
 
   check(who, (await page.locator('#hexboard polygon[data-cell]').count()) === 91 && await page.locator('#board').isHidden(), 'the hex board has 91 cells (and the square board is put away)');
+  if (!touch) check(who, (await where('#hexboard')) === homeBoard, 'the game’s board is exactly where home’s was (a game with no clock, too)', `${homeBoard} vs ${await where('#hexboard')}`);
   // The test browsers can't double-tap to zoom, so this checks the setting that stops it on phones
   const zoom = await page.evaluate(() => [getComputedStyle(document.documentElement).touchAction, getComputedStyle(document.getElementById('hexboard')).touchAction]);
   check(who, zoom[0] === 'manipulation' && zoom[1] === 'none', 'no double-tap zoom on the page, nor on the board', zoom.join(', '));
