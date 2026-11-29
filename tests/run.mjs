@@ -741,6 +741,9 @@ const cardText = async p => `${await p.locator('#go-title').innerText()} | ${awa
 // 1. Kf1?? lets Black mate with Qxh1# (found by searching small positions; White had 22 safe moves)
 const FOOL = hexPosition({ g1: 'K', f11: 'k', a3: 'q', e2: 'R', e1: 'P', h1: 'P', f2: 'P' });
 async function hexReview(rv, who) {
+  const linesIn = () => rv.waitForFunction(() => /depth \d+$/.test(document.querySelector('#rv-lines .rv-lines-head')?.textContent || ''), null, { timeout: 15000 });
+  // The Fool's Mate starts from a chosen position, which only the test server allows
+  if (!remote) {
   const id = await hexGame(rv, { start: FOOL, moves: ['g1f1', 'a3h1'] });
   await rv.locator('#gameover:not([hidden])').getByRole('button', { name: 'Review this game' }).click();
   check(who, await rv.locator('#review').isVisible() && await rv.locator('#evalbar').isVisible() && await rv.locator('.actions').isHidden(),
@@ -768,7 +771,6 @@ async function hexReview(rv, who) {
     `hex: and draws an arrow for the best move (${best})`, JSON.stringify(arrow));
   // Top lines after Kf1: Black's mate first
   const lines = () => rv.locator('#rv-lines .rv-line').evaluateAll(ls => ls.map(l => ({ score: l.querySelector('.rv-score').textContent, moves: l.querySelector('.rv-pv').textContent.trim() })));
-  const linesIn = () => rv.waitForFunction(() => /depth \d+$/.test(document.querySelector('#rv-lines .rv-lines-head')?.textContent || ''), null, { timeout: 15000 });
   await linesIn();
   const afterKf1 = await lines();
   check(who, afterKf1.length === 3 && afterKf1[0].score === '−M1' && afterKf1[0].moves === '1… Qxh1#', 'hex: the top line after Kf1 is Black’s mate in one, among three', JSON.stringify(afterKf1));
@@ -806,6 +808,7 @@ async function hexReview(rv, who) {
   await rv.locator('#rv-exit').click();
   check(who, await rv.locator('#review').isHidden() && await rv.locator('#evalbar').isHidden() && await rv.locator('.actions').isVisible()
     && (await rv.locator('[data-shape]').count()) === 0, 'hex: Done leaves the review, and its arrow and badge go');
+  }
 
   // A long game: the move list scrolls, and the current move must stay in view as the review steps
   // through (it scrolled before the review was drawn, which then squeezed the list: Nov 8)
@@ -1012,6 +1015,8 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   check(who, (await page.locator('#bottom-player .name').innerText()) === 'White', 'and it turns after each move');
   await page.locator('#auto-turn').uncheck();   // White stays at the bottom for what follows
 
+  // From here to Call off, games start from chosen positions, which only the test server allows
+  if (!remote) {
   // Promotion: four pieces to choose from, and the pawn becomes the one chosen
   await hexGame(page, { start: hexPosition({ f10: 'P', b1: 'K', k7: 'k' }) });
   await hexMove(page, 'f10', 'f11', touch);
@@ -1048,6 +1053,7 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   await page.locator('#confirm[open]').waitFor();
   await page.locator('#confirm button[value="no"]').click();
   check(who, (await hexMoves(page)).length === 1 && !(await page.locator('#gameover').isVisible()), 'Call off asks first, and Cancel keeps the game going');
+  } else check(who, true, 'hex games from chosen positions skipped on the live site');
   // Done with this page: home, so its game's live stream closes (WebKit allows only a few open
   // connections to one server across all of a browser's pages, and the tests below open many)
   await page.goto('/hex');
@@ -1121,10 +1127,12 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
     check(who, /Against the bot \(Quick\)/.test(await rb.innerText()) && /Hexagonal/.test(await rb.innerText()), 'going home offers to resume it', (await rb.innerText()).replace(/\s+/g, ' '));
     await rb.getByRole('button', { name: 'Resume' }).first().click();
     await plies(bp, 1, 'resumed');
-    // With a mate in one, it plays it
-    await hexGame(bp, { against: 'bot', color: 'b', start: hexPosition({ a6: 'k', a1: 'K', b4: 'Q' }) });
-    await bp.locator('#gameover:not([hidden])').waitFor({ timeout: 15000 });
-    check(who, (await cardText(bp)) === 'The bot wins | By checkmate. Quick, 1 move. | 1-0', 'the bot plays mate in one', await cardText(bp));
+    // With a mate in one, it plays it (from a chosen position: not on the live site)
+    if (!remote) {
+      await hexGame(bp, { against: 'bot', color: 'b', start: hexPosition({ a6: 'k', a1: 'K', b4: 'Q' }) });
+      await bp.locator('#gameover:not([hidden])').waitFor({ timeout: 15000 });
+      check(who, (await cardText(bp)) === 'The bot wins | By checkmate. Quick, 1 move. | 1-0', 'the bot plays mate in one', await cardText(bp));
+    }
     await bp.close();
 
     // Without the WebAssembly engine (blocked here), the bot still plays, with bot.js

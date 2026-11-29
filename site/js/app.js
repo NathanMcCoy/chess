@@ -182,6 +182,8 @@ function render() {
   rematch.render();
   renderOnline();
   renderClocks();
+  // Once everything in the panel is shown or hidden (the buttons above the list change its height)
+  keepCurrentInView();
   // Your turn has come: play the waiting premove, if it's legal now (chessground drops it if not,
   // and calls onBoardMove a moment later if it is)
   if (yourTurn) board.playPremove();
@@ -228,7 +230,6 @@ function renderMoves(s) {
     end.textContent = result.shown;
     list.append(end);
   }
-  keepCurrentInView();
 }
 
 // Keep the current move visible by scrolling the list itself. (scrollIntoView would scroll the
