@@ -59,7 +59,7 @@ button { font: inherit; color: inherit; }
 .board-box { position: relative; display: flex; gap: 6px; }
 /* The board is square and as big as fits: the screen's width on phones, its height on computers,
    less the evaluation bar's room while reviewing */
-.board, .board.cg-wrap { width: calc(min(calc(100vw - 32px), calc(100vh - 225px), 720px) - var(--bar)); aspect-ratio: 1; height: auto; }
+.board, .board.cg-wrap { width: calc(min(calc(100vw - 32px), calc(100vh - 240px), 720px) - var(--bar)); aspect-ratio: 1; height: auto; }
 
 /* The evaluation bar: White's share from the bottom (from the top when the board is turned round) */
 .evalbar {
@@ -407,14 +407,15 @@ body.reviewing #auto-turn-row, body.reviewing #bot-row, body.reviewing .hex-rule
 .name-box input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; }
 .name-box button[hidden] { display: none; }
 
-.menu { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; justify-content: center; }
+.menu { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 16px 14px; justify-content: center; }
 .menu[hidden] { display: none; }
 .menu a, .menu button {
-  color: var(--text); text-decoration: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
-  padding: 7px 14px; font-weight: 600; cursor: pointer;
+  color: var(--text); text-decoration: none; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 20px; font-size: 1.05rem; font-weight: 700; cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); transition: border-color 0.15s, transform 0.15s;
 }
-.menu a:hover, .menu button:hover { border-color: var(--muted); }
-.menu a.here { background: var(--panel-2); border-color: var(--accent); color: var(--accent); }
+.menu a:hover, .menu button:hover { border-color: var(--accent); transform: translateY(-1px); }
+.menu a.here { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 
 .home { flex: 1; width: min(520px, 100%); margin: 0 auto; padding: 8px 16px 24px; }
 .home-title { margin: 8px 0 18px; font-size: 1.6rem; }
@@ -521,7 +522,7 @@ body.no-game #v-game .play, body.no-game #v-game .panel > :not(#status) { displa
   .tile { min-height: 0; padding: 14px 16px; }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .menu { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
-  .menu a, .menu button { padding: 6px 2px; font-size: 0.82rem; text-align: center; white-space: nowrap; }
+  .menu a, .menu button { padding: 9px 2px; font-size: 0.85rem; text-align: center; white-space: nowrap; }
   .menu .mode-open .wide-only { display: none; }
 }
 /* In the side panel, only the move list gives up room when it's short of it (the top lines kept
