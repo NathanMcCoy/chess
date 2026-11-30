@@ -1181,18 +1181,22 @@ function showHomeBoard() {
   requestAnimationFrame(() => b.redraw());
 }
 
-const VIEWS = ['home', 'new', 'live', 'past', 'game'];
+const VIEWS = ['home', 'live', 'past', 'game'];
 let leaving = [];   // what to stop when the page shown changes (live lists)
+// New game is home with its form in place of the four places (bug 16, Nov 29)
 function showView(name) {
-  for (const v of VIEWS) $(`v-${v}`).hidden = v !== name;
+  const page = name === 'new' ? 'home' : name;
+  for (const v of VIEWS) $(`v-${v}`).hidden = v !== page;
+  $('home-tiles').hidden = name === 'new';
+  $('v-new').hidden = name !== 'new';
   $('menu').hidden = false;   // on home it keeps its room, unseen (app.css)
   for (const a of document.querySelectorAll('#menu [data-view]')) a.classList.toggle('here', a.dataset.view === name);
-  document.body.dataset.view = name;
+  document.body.dataset.view = page;
   for (const stop of leaving.splice(0)) stop();
   if (name !== 'game') closeGame();
   // A board drawn while hidden measures 0 × 0: measure it again once it shows
   if (name === 'game') requestAnimationFrame(() => board.redraw());
-  if (name === 'home') showHomeBoard();
+  if (page === 'home') showHomeBoard();
 }
 
 // Where the address says to be
@@ -1239,6 +1243,9 @@ function showNew() {
   $('ng-eval').checked = !!p.evalBar;
   $('ng-error').textContent = '';
   syncNew();
+  // One column (phones): the form is under the board, so bring it into view. At once, with the form
+  // as it will be, not a frame later: a page that moves after it's drawn makes taps miss.
+  $('v-new').scrollIntoView({ block: 'nearest' });
 }
 function syncNew() {
   const f = $('new-form');

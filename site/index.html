@@ -45,18 +45,16 @@
     </section>
     <aside class="home-side">
     <h1 class="home-title" id="home-title">Chess</h1>
-    <div class="tiles">
+    <div class="tiles" id="home-tiles">
       <a class="tile primary" href="/#new" data-nav data-place="#new"><b>New game</b><span id="tile-new-sub">Play a person, Stockfish, or two players here</span></a>
       <a class="tile" href="/#live" data-nav data-place="#live"><b>Live games</b><span>Join a game someone’s waiting to play, or watch one being played</span></a>
       <a class="tile" href="/#past" data-nav data-place="#past"><b>Past games</b><span>Replay and review finished games</span></a>
       <button type="button" class="tile mode-open"><b>Change game mode</b><span id="mode-now">Now: Chess</span></button>
     </div>
-    </aside>
-  </main>
 
-  <!-- New game -->
-  <main id="v-new" class="view page" hidden>
-    <h1 id="ng-title">New game</h1>
+    <!-- New game: in place of the four places, beside the board (bug 16, Nov 29). Still at /#new. -->
+    <section id="v-new" class="home-new" hidden>
+      <div class="home-new-head"><h2 id="ng-title">New game</h2><a class="back" href="/" data-nav data-place="">Back</a></div>
     <form id="new-form" class="new-form" novalidate>
       <fieldset class="seg" id="ng-against">
         <legend>Play against</legend>
@@ -66,9 +64,9 @@
       </fieldset>
       <fieldset class="seg" id="ng-side">
         <legend>Play as</legend>
-        <label><input type="radio" name="side" value="w" checked><span>White</span></label>
+        <label><input type="radio" name="side" value="random" checked><span>Random</span></label>
+        <label><input type="radio" name="side" value="w"><span>White</span></label>
         <label><input type="radio" name="side" value="b"><span>Black</span></label>
-        <label><input type="radio" name="side" value="random"><span>Random</span></label>
       </fieldset>
       <div id="ng-person">
         <fieldset class="seg wrap" id="ng-presets">
@@ -105,6 +103,8 @@
       <p id="ng-error" class="acc-error" role="alert"></p>
       <button type="submit" id="ng-start" class="primary big">Start</button>
     </form>
+    </section>
+    </aside>
   </main>
 
   <!-- Live games: open games waiting for an opponent (to join), and games being played (to watch) -->
@@ -273,9 +273,9 @@
       </fieldset>
       <fieldset class="sides">
         <legend>You play</legend>
-        <label><input type="radio" name="fr-side" value="w" checked> White</label>
+        <label><input type="radio" name="fr-side" value="random" checked> Random</label>
+        <label><input type="radio" name="fr-side" value="w"> White</label>
         <label><input type="radio" name="fr-side" value="b"> Black</label>
-        <label><input type="radio" name="fr-side" value="random"> Random</label>
       </fieldset>
       <div class="fr-presets" role="group" aria-label="Common time controls">
         <button type="button" data-preset="1+0">1+0</button><button type="button" data-preset="3+2">3+2</button>
