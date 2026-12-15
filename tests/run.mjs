@@ -382,6 +382,20 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await page.locator('#first').click();
   check(who, await page.locator('#gameover').isHidden(), 'and hides it while looking back through the moves');
 
+  // A board that moves without being resized (the game page centres itself, so a move list that
+  // grows the side panel slides the board up) still takes taps where it's drawn (bug 20, Dec 14:
+  // they landed a square off). Moved here by a square's height, as the user's long game did.
+  await openBot(page, { color: 'w', level: 1 });
+  await waitStatus(page, /^Your move\.$/, 'before the board moves');
+  await page.evaluate(() => {
+    const play = document.querySelector('#v-game .play');
+    play.style.marginTop = `${document.querySelector('#board cg-board').getBoundingClientRect().height / 8}px`;
+  });
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await move(page, 'g1', 'f3', touch);
+  await waitMoves(page, 2, 'Stockfish answering Nf3 on the moved board');
+  check(who, (await page.locator('#moves button').first().innerText()) === 'Nf3', 'a board that moved without resizing still takes taps where it’s drawn', await page.locator('#moves button').first().innerText());
+
   // Promotion: you choose the piece (1. a4 b5 2. axb5 a6 3. bxa6 Bb7 4. axb7 Nc6, then b7xa8)
   await openBot(page, { color: 'w', level: 1, moves: ['a2a4', 'b7b5', 'a4b5', 'a7a6', 'b5a6', 'c8b7', 'a6b7', 'b8c6'] });
   await waitStatus(page, /^Your move\.$/, 'before promoting');
