@@ -43,6 +43,11 @@ function squareBoard(root, onMove) {
     draggable: { enabled: true, showGhost: true },
     drawable: { enabled: true, visible: true, eraseOnClick: true },
   });
+  // chessground remembers where the board is and measures it again only when the board is resized
+  // or the page scrolls. The game page centres its content, so a side panel that grows (the move
+  // list) moves the board without resizing it, and taps landed a square off (bug 20, Dec 14).
+  // Measure it afresh at the start of every press; this runs before chessground's own listeners.
+  root.addEventListener('pointerdown', () => cg.state.dom.bounds.clear(), { capture: true });
   return {
     set({ state, orientation, last, check, color, dests }) {
       cg.set({
