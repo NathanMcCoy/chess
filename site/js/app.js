@@ -16,6 +16,7 @@ import {
 import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
 import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
+import { play, heard, soundOn, setSound } from './sound.js';
 
 const $ = id => document.getElementById(id);
 const COLOR_NAME = { w: 'White', b: 'Black' };
@@ -159,6 +160,7 @@ function render() {
     color: free ? turn : yourGame ? mine : undefined,
     dests: free || yourTurn ? destsOf(s.state) : {},
   });
+  sounds(s);
   renderMoves(s);
   renderStatus(s);
   renderCard(s.live);
@@ -188,6 +190,33 @@ function render() {
   // and calls onBoardMove a moment later if it is)
   if (yourTurn) board.playPremove();
 }
+
+// The sounds: a move that has just appeared on the board (one more than last time, in the same game:
+// played, arrived, or stepped forward to), someone joining your game, and the game ending while you
+// watched. Opening a game, jumping, or going back makes none.
+let lastHeard = null;
+function sounds(s) {
+  const now = { id: cur.id, line: s.pos.moves.join(' '), n: s.pos.moves.length, over: !!result, status: cur.view.status };
+  const was = lastHeard;
+  lastHeard = now;
+  if (!was || was.id !== now.id) return;
+  if (now.n === was.n + 1 && now.line.startsWith(was.line)) play(moveSound(s.pos.moves));
+  else if (was.status === 'waiting' && now.status === 'playing') play('start');
+  if (result && !was.over && s.live && result.score !== '*') {
+    const you = isLocal() ? null : cur.you;
+    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', 0.25);
+  }
+}
+function moveSound(line) {
+  const r = replay(start, line);
+  const before = r.states.at(-2), after = r.states.at(-1), m = line.at(-1);
+  if (mode.inCheck(after)) return 'check';
+  if (/[qrbn]$/.test(m)) return 'promote';
+  if (mode.pieces(after).length < mode.pieces(before).length) return 'capture';
+  if (mode.id === 'chess' && /^e1[gc]1$|^e8[gc]8$/.test(m) && new Chess(before).get(m.slice(0, 2))?.type === 'k') return 'castle';
+  return 'move';
+}
+globalThis.chessSounds = heard;   // for the tests
 
 function renderMoves(s) {
   const list = $('moves');
@@ -1498,6 +1527,13 @@ $('resume-later').onclick = () => $('resume-box').close();
 
 // --- Start ---------------------------------------------------------------------------------------
 nameChip($('name-chip'));
+function showSound() {
+  const b = $('sound-toggle');
+  b.setAttribute('aria-pressed', String(soundOn()));
+  b.title = soundOn() ? 'Sound on (click to turn off)' : 'Sound off (click to turn on)';
+}
+$('sound-toggle').onclick = () => { setSound(!soundOn()); showSound(); };
+showSound();
 onName(() => { if (cur) render(); });
 (async () => {
   const fresh = !currentName();

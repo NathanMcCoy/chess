@@ -224,6 +224,8 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await waitStatus(page, /^Your move\.$/, 'after Stockfish’s reply');
   const onServer = await page.evaluate(async id => (await (await fetch(`/api/games/${id}`)).json()).moves.length, firstId);
   check(who, onServer === 2, 'both moves are kept by the server', String(onServer));
+  const sounds = () => page.evaluate(() => [...globalThis.chessSounds]);
+  check(who, (await sounds()).join(' ') === 'move move', 'your move and Stockfish’s each make a move sound', (await sounds()).join(' '));
 
   // Coming back: a reload carries on, and home offers to resume it
   await page.reload();
@@ -243,6 +245,21 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   check(who, await page.locator('#board cg-board piece').count() === 32 && await page.locator('#moves .current').count() === 0, 'with the starting position on the board');
   await page.locator('#last').click();
   check(who, (await status(page)) === 'Your move.', 'and the last-move button comes back to the game');
+  check(who, (await sounds()).length === 0, 'opening a game, or jumping to its start and end, makes no sound', (await sounds()).join(' '));
+  await page.locator('#prev').click();
+  await page.locator('#next').click();
+  check(who, (await sounds()).join(' ') === 'move', 'stepping forward one move makes its sound', (await sounds()).join(' '));
+
+  // The sound switch, top right: remembered in this browser
+  const sw = page.locator('#sound-toggle');
+  check(who, await sw.isVisible() && (await sw.getAttribute('aria-pressed')) === 'true', 'sound starts on, with a switch top right');
+  await sw.click();
+  check(who, (await sw.getAttribute('aria-pressed')) === 'false' && (await page.evaluate(() => localStorage.getItem('chess.sound.v1'))) === 'off', 'clicking it turns sound off');
+  await page.reload();
+  await waitMoves(page, 2, 'after turning sound off');
+  check(who, (await sw.getAttribute('aria-pressed')) === 'false', 'and it stays off after a reload');
+  await sw.click();
+  check(who, (await sw.getAttribute('aria-pressed')) === 'true', 'clicking again turns it back on');
 
   // The PGN download
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#download').click()]);
@@ -408,7 +425,20 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   check(who, (await page.locator('#moves button').nth(8).innerText()) === 'bxa8=R', 'and plays the one you pick', await page.locator('#moves button').nth(8).innerText());
   check(who, await page.locator('#board cg-board piece.rook.white').count() === 3, 'the new rook is on the board');
   check(who, !/♟/.test(await page.locator('#top-player .taken').innerText()), 'the promoted pawn isn’t counted as captured', await page.locator('#top-player .taken').innerText());
+  check(who, (await sounds())[0] === 'promote', 'promoting has its own sound', (await sounds()).join(' '));
   await screenshot(page, `${SHOTS}${who}.png`);
+
+  // A capture's sound, and checkmate's: a check, then the win (1. e4 d5 2. exd5; 1. e4 f6 2. d4 g5 3. Qh5#)
+  await openBot(page, { color: 'w', level: 1, moves: ['e2e4', 'd7d5'] });
+  await waitStatus(page, /^Your move\.$/, 'before capturing');
+  await move(page, 'e4', 'd5', touch);
+  await waitMoves(page, 4, 'Stockfish answering exd5');
+  check(who, (await sounds())[0] === 'capture', 'a capture has its own sound', (await sounds()).join(' '));
+  await openBot(page, { color: 'w', level: 1, moves: ['e2e4', 'f7f6', 'd2d4', 'g7g5'] });
+  await waitStatus(page, /^Your move\.$/, 'before mating');
+  await move(page, 'd1', 'h5', touch);
+  await page.locator('#gameover:not([hidden])').waitFor();
+  check(who, (await sounds()).join(' ') === 'check win', 'checkmate sounds a check, then the win', (await sounds()).join(' '));
 
   // The game review, on Fool's Mate (you as White, and losing): 1. f3 e5 2. g4?? Qh4#
   const rv = await freshPage();
