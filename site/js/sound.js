@@ -1,0 +1,122 @@
+// The page's sounds, made on the spot with the Web Audio API (no sound files to fetch, so the
+// security policy needs no media-src). Browsers keep audio silent until the visitor first taps or
+// presses a key, so the first press switches it on; a move before that simply makes no sound.
+//
+//   play(name)   'move', 'capture', 'castle', 'check', 'promote', 'start', 'win', 'lose', 'end'
+//   volume(), setVolume(0-100)   kept in this browser; 50 unless changed, 0 is silent
+//   heard        the names played so far, newest last (the tests read it)
+const KEY = 'chess.volume.v1';
+let level = 50;
+try {
+  const saved = localStorage.getItem(KEY);
+  if (saved !== null) level = clamp(Number(saved));
+} catch { /* private browsing: 50 */ }
+function clamp(v) { return Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 50; }
+let ctx = null, master = null;
+export const heard = [];
+
+// Every sound goes through one volume knob, then a limiter, so the loudest settings can't crackle
+function context() {
+  if (!ctx) {
+    const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!AC) return null;
+    try {
+      ctx = new AC();
+      const limit = ctx.createDynamicsCompressor();
+      limit.threshold.value = -3; limit.knee.value = 0; limit.ratio.value = 20;
+      limit.attack.value = 0.001; limit.release.value = 0.05;
+      master = ctx.createGain();
+      master.connect(limit).connect(ctx.destination);
+      applyLevel();
+    } catch { ctx = null; return null; }
+  }
+  return ctx;
+}
+// The ear hears loudness roughly as the square of the slider: 50 is the sounds as made, 100 four times that
+function applyLevel() { if (master) master.gain.value = (level / 50) ** 2; }
+// The first press anywhere lets audio play from then on
+function unlock() {
+  const c = context();
+  if (c && c.state === 'suspended') c.resume().catch(() => {});
+}
+for (const type of ['pointerdown', 'keydown']) addEventListener(type, unlock, { capture: true, passive: true });
+
+export const volume = () => level;
+export function setVolume(value, { sample = false } = {}) {
+  level = clamp(Number(value));
+  try { localStorage.setItem(KEY, String(level)); } catch { /* forgotten on reload */ }
+  applyLevel();
+  if (sample && level) { unlock(); play('move'); }   // so you hear what you chose
+}
+
+// A piece set down on a wooden board: a click of contact, then a few wood-like overtones (not in
+// tune with each other, as wood isn't) that die away within about 50 ms, the higher ones sooner. No
+// low boom: that's what makes a sound drum-like. Each knock is a hair different, like a real one.
+const TOK = [[260, 0.18, 0.018], [780, 1, 0.05], [1330, 0.55, 0.035], [2270, 0.35, 0.022], [3650, 0.16, 0.012]];
+function knock(c, t, { pitch = 1, gain = 0.35, click = 0.5, len = 1 } = {}) {
+  const wobble = 1 + (Math.random() - 0.5) * 0.04;
+  for (const [f, g, d] of TOK) {
+    const o = c.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = f * pitch * wobble;
+    const v = c.createGain();
+    v.gain.setValueAtTime(0.0001, t);
+    v.gain.exponentialRampToValueAtTime(g * gain, t + 0.002);
+    v.gain.exponentialRampToValueAtTime(0.0001, t + d * len * 3);
+    o.connect(v).connect(master);
+    o.start(t);
+    o.stop(t + d * len * 3 + 0.01);
+  }
+  // The contact: a few milliseconds of bright noise
+  const n = Math.ceil(c.sampleRate * 0.004);
+  const buf = c.createBuffer(1, n, c.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 2;
+  const src = c.createBufferSource();
+  src.buffer = buf;
+  const high = c.createBiquadFilter();
+  high.type = 'highpass'; high.frequency.value = 2500;
+  const g = c.createGain();
+  g.gain.value = click * gain;
+  src.connect(high).connect(g).connect(master);
+  src.start(t);
+}
+// A soft bell-like note for the moments that aren't moves (a sine with a quiet octave above)
+function tone(c, t, freq, { len = 0.5, gain = 0.08 } = {}) {
+  for (const [mult, share] of [[1, 1], [2, 0.25], [3, 0.08]]) {
+    const o = c.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = freq * mult;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain * share, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len / mult);
+    o.connect(g).connect(master);
+    o.start(t);
+    o.stop(t + len + 0.02);
+  }
+}
+const notes = (c, t, list, step, opts) => list.forEach((f, i) => tone(c, t + i * step, f, opts));
+
+const SOUNDS = {
+  move: (c, t) => knock(c, t),
+  // A capture: the piece knocked off, then yours set down a little harder ("clack")
+  capture: (c, t) => { knock(c, t, { pitch: 1.25, gain: 0.3, click: 0.9, len: 0.7 }); knock(c, t + 0.028, { gain: 0.42, click: 0.8 }); },
+  // Castling: the king, then the rook
+  castle: (c, t) => { knock(c, t); knock(c, t + 0.13, { pitch: 0.92 }); },
+  check: (c, t) => { knock(c, t, { gain: 0.4 }); tone(c, t + 0.03, 1175, { len: 0.35, gain: 0.05 }); },
+  promote: (c, t) => { knock(c, t); notes(c, t + 0.04, [784, 1047], 0.08, { len: 0.4, gain: 0.05 }); },
+  start: (c, t) => notes(c, t, [659, 988], 0.12, { len: 0.6 }),
+  win: (c, t) => notes(c, t, [523, 659, 784], 0.11, { len: 0.8 }),
+  lose: (c, t) => notes(c, t, [494, 392], 0.16, { len: 0.8 }),
+  end: (c, t) => notes(c, t, [587, 587], 0.18, { len: 0.6 }),
+};
+
+export function play(name, delay = 0) {
+  heard.push(name);
+  if (heard.length > 50) heard.shift();
+  if (!level || !SOUNDS[name]) return;
+  const c = context();
+  if (!c || c.state !== 'running') return;
+  try { SOUNDS[name](c, c.currentTime + 0.01 + delay); } catch { /* a sound is never worth an error */ }
+}

@@ -16,6 +16,7 @@ import {
 import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
 import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
+import { play, heard, volume, setVolume } from './sound.js';
 
 const $ = id => document.getElementById(id);
 const COLOR_NAME = { w: 'White', b: 'Black' };
@@ -159,6 +160,7 @@ function render() {
     color: free ? turn : yourGame ? mine : undefined,
     dests: free || yourTurn ? destsOf(s.state) : {},
   });
+  sounds(s);
   renderMoves(s);
   renderStatus(s);
   renderCard(s.live);
@@ -188,6 +190,33 @@ function render() {
   // and calls onBoardMove a moment later if it is)
   if (yourTurn) board.playPremove();
 }
+
+// The sounds: a move that has just appeared on the board (one more than last time, in the same game:
+// played, arrived, or stepped forward to), someone joining your game, and the game ending while you
+// watched. Opening a game, jumping, or going back makes none.
+let lastHeard = null;
+function sounds(s) {
+  const now = { id: cur.id, line: s.pos.moves.join(' '), n: s.pos.moves.length, over: !!result, status: cur.view.status };
+  const was = lastHeard;
+  lastHeard = now;
+  if (!was || was.id !== now.id) return;
+  if (now.n === was.n + 1 && now.line.startsWith(was.line)) play(moveSound(s.pos.moves));
+  else if (was.status === 'waiting' && now.status === 'playing') play('start');
+  if (result && !was.over && s.live && result.score !== '*') {
+    const you = isLocal() ? null : cur.you;
+    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', 0.25);
+  }
+}
+function moveSound(line) {
+  const r = replay(start, line);
+  const before = r.states.at(-2), after = r.states.at(-1), m = line.at(-1);
+  if (mode.inCheck(after)) return 'check';
+  if (/[qrbn]$/.test(m)) return 'promote';
+  if (mode.pieces(after).length < mode.pieces(before).length) return 'capture';
+  if (mode.id === 'chess' && /^e1[gc]1$|^e8[gc]8$/.test(m) && new Chess(before).get(m.slice(0, 2))?.type === 'k') return 'castle';
+  return 'move';
+}
+globalThis.chessSounds = heard;   // for the tests
 
 function renderMoves(s) {
   const list = $('moves');
@@ -808,7 +837,22 @@ function lineButtons(pos, pv, plies = 9) {
   return out;
 }
 
+// While a press is held on the lines, they wait to be redrawn until it's let go: Stockfish redraws them
+// several times a second as it searches, and a button swapped out between press and release loses
+// its click (seen on CI, Dec 16)
+let linesHeld = false, linesWaiting = false;
+$('rv-lines').addEventListener('pointerdown', () => { linesHeld = true; });
+for (const type of ['pointerup', 'pointercancel']) {
+  addEventListener(type, () => {
+    if (!linesHeld) return;
+    linesHeld = false;
+    // After the click (which follows pointerup), so the click lands on the button that was pressed
+    if (linesWaiting) setTimeout(() => { if (linesWaiting) renderLines(); });
+  });
+}
 function renderLines() {
+  if (linesHeld) { linesWaiting = true; return; }
+  linesWaiting = false;
   const box = $('rv-lines');
   box.replaceChildren();
   const head = document.createElement('p');
@@ -1498,6 +1542,25 @@ $('resume-later').onclick = () => $('resume-box').close();
 
 // --- Start ---------------------------------------------------------------------------------------
 nameChip($('name-chip'));
+// Volume: the speaker opens a slider under it; a click elsewhere or Escape closes it
+function showVolume() {
+  const v = volume();
+  $('volume').value = String(v);
+  $('volume-text').textContent = `${v}%`;
+  // The speaker draws no waves at 0 (with a cross), one up to 50, two above
+  $('sound-toggle').dataset.level = v === 0 ? '0' : v <= 50 ? '1' : '2';
+  $('sound-toggle').title = v === 0 ? 'Sound off' : `Volume ${v}%`;
+}
+function volumeOpen(open) {
+  $('sound-pop').hidden = !open;
+  $('sound-toggle').setAttribute('aria-expanded', String(open));
+}
+$('sound-toggle').onclick = () => volumeOpen($('sound-pop').hidden);
+$('volume').oninput = e => { setVolume(e.target.value); showVolume(); };
+$('volume').onchange = e => setVolume(e.target.value, { sample: true });   // on letting go: a move, to hear it
+addEventListener('pointerdown', e => { if (!$('sound-pop').hidden && !e.target.closest('.sound-wrap')) volumeOpen(false); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sound-pop').hidden) { volumeOpen(false); $('sound-toggle').focus(); } });
+showVolume();
 onName(() => { if (cur) render(); });
 (async () => {
   const fresh = !currentName();

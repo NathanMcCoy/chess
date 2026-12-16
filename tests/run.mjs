@@ -224,6 +224,8 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await waitStatus(page, /^Your move\.$/, 'after Stockfish’s reply');
   const onServer = await page.evaluate(async id => (await (await fetch(`/api/games/${id}`)).json()).moves.length, firstId);
   check(who, onServer === 2, 'both moves are kept by the server', String(onServer));
+  const sounds = () => page.evaluate(() => [...globalThis.chessSounds]);
+  check(who, (await sounds()).join(' ') === 'move move', 'your move and Stockfish’s each make a move sound', (await sounds()).join(' '));
 
   // Coming back: a reload carries on, and home offers to resume it
   await page.reload();
@@ -243,6 +245,33 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   check(who, await page.locator('#board cg-board piece').count() === 32 && await page.locator('#moves .current').count() === 0, 'with the starting position on the board');
   await page.locator('#last').click();
   check(who, (await status(page)) === 'Your move.', 'and the last-move button comes back to the game');
+  check(who, (await sounds()).length === 0, 'opening a game, or jumping to its start and end, makes no sound', (await sounds()).join(' '));
+  await page.locator('#prev').click();
+  await page.locator('#next').click();
+  check(who, (await sounds()).join(' ') === 'move', 'stepping forward one move makes its sound', (await sounds()).join(' '));
+
+  // The volume, top right: the speaker opens a slider (50% to start, 0 is silent), remembered in this browser
+  const sw = page.locator('#sound-toggle'), pop = page.locator('#sound-pop'), vol = page.locator('#volume');
+  check(who, await sw.isVisible() && await pop.isHidden(), 'a speaker button sits top right, its slider closed');
+  await sw.click();
+  check(who, await pop.isVisible() && (await vol.inputValue()) === '50' && (await page.locator('#volume-text').innerText()) === '50%',
+    'clicking it opens a volume slider, at 50%', await vol.inputValue());
+  await vol.fill('0');
+  check(who, (await sw.getAttribute('data-level')) === '0' && (await page.evaluate(() => localStorage.getItem('chess.volume.v1'))) === '0',
+    'sliding to 0 mutes it, and the speaker shows a cross', await sw.getAttribute('data-level'));
+  await page.locator('#bottom-player').click();
+  check(who, await pop.isHidden(), 'a click elsewhere closes the slider');
+  await page.reload();
+  await waitMoves(page, 2, 'after muting');
+  check(who, (await sw.getAttribute('data-level')) === '0' && (await vol.inputValue()) === '0', 'and the volume is kept after a reload');
+  await sw.click();
+  await vol.fill('80');
+  check(who, (await sw.getAttribute('data-level')) === '2' && (await page.locator('#volume-text').innerText()) === '80%', 'sliding up turns it back on, louder', await page.locator('#volume-text').innerText());
+  await page.keyboard.press('Escape');
+  check(who, await pop.isHidden(), 'Escape closes the slider');
+  const box = await pop.evaluate(el => { el.hidden = false; const r = el.getBoundingClientRect(); el.hidden = true; return { left: r.left, right: r.right }; });
+  check(who, box.left >= 0 && box.right <= await page.evaluate(() => innerWidth), 'the slider fits on the screen', JSON.stringify(box));
+  await page.evaluate(() => localStorage.setItem('chess.volume.v1', '50'));
 
   // The PGN download
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#download').click()]);
@@ -408,7 +437,20 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   check(who, (await page.locator('#moves button').nth(8).innerText()) === 'bxa8=R', 'and plays the one you pick', await page.locator('#moves button').nth(8).innerText());
   check(who, await page.locator('#board cg-board piece.rook.white').count() === 3, 'the new rook is on the board');
   check(who, !/♟/.test(await page.locator('#top-player .taken').innerText()), 'the promoted pawn isn’t counted as captured', await page.locator('#top-player .taken').innerText());
+  check(who, (await sounds())[0] === 'promote', 'promoting has its own sound', (await sounds()).join(' '));
   await screenshot(page, `${SHOTS}${who}.png`);
+
+  // A capture's sound, and checkmate's: a check, then the win (1. e4 d5 2. exd5; 1. e4 f6 2. d4 g5 3. Qh5#)
+  await openBot(page, { color: 'w', level: 1, moves: ['e2e4', 'd7d5'] });
+  await waitStatus(page, /^Your move\.$/, 'before capturing');
+  await move(page, 'e4', 'd5', touch);
+  await waitMoves(page, 4, 'Stockfish answering exd5');
+  check(who, (await sounds())[0] === 'capture', 'a capture has its own sound', (await sounds()).join(' '));
+  await openBot(page, { color: 'w', level: 1, moves: ['e2e4', 'f7f6', 'd2d4', 'g7g5'] });
+  await waitStatus(page, /^Your move\.$/, 'before mating');
+  await move(page, 'd1', 'h5', touch);
+  await page.locator('#gameover:not([hidden])').waitFor();
+  check(who, (await sounds()).join(' ') === 'check win', 'checkmate sounds a check, then the win', (await sounds()).join(' '));
 
   // The game review, on Fool's Mate (you as White, and losing): 1. f3 e5 2. g4?? Qh4#
   const rv = await freshPage();
@@ -478,6 +520,33 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   const line = (await rv.locator('#rv-explore-moves').innerText()).replace(/\s+/g, ' ').trim();
   const replies = new Set(new Chess('rnbqkbnr/pppp1ppp/8/4p3/8/2N2P2/PPPPP1PP/R1BQKBNR b KQkq - 1 2').moves());
   check(who, /^2\. Nc3 \S+$/.test(line) && replies.has(line.split(' ')[2]), 'tapping a move in Stockfish’s lines plays it out in your line', line);
+  // A press held while Stockfish redraws its lines (it does, several times a second, as it searches
+  // deeper) still counts: a click whose button was swapped out between press and release was lost
+  // (CI, Dec 16). Stepping back starts a fresh search; the press is held through its redraws.
+  if (mouse) {
+    await rv.locator('#prev').click();
+    // Found and measured in one go in the page: a redraw between the two would leave nothing to measure
+    const pv = await (await rv.waitForFunction(() => {
+      const r = document.querySelector('#rv-lines .rv-line .pv-move')?.getBoundingClientRect();
+      return r && r.width ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+    })).jsonValue();
+    const redraws = () => rv.evaluate(() => globalThis.__linesRedrawn || 0);
+    // Redraws counted from the press on
+    await rv.evaluate(() => {
+      globalThis.__linesRedrawn = 0;
+      new MutationObserver(() => globalThis.__linesRedrawn++).observe(document.querySelector('#rv-lines'), { childList: true });
+      addEventListener('pointerdown', () => { globalThis.__linesRedrawn = 0; }, { capture: true, once: true });
+    });
+    await rv.mouse.move(pv.x + pv.width / 2, pv.y + pv.height / 2);
+    await rv.mouse.down();
+    await rv.waitForTimeout(700);
+    const during = await redraws();
+    await rv.mouse.up();
+    await rv.waitForTimeout(50);
+    const cur = (await rv.locator('#rv-explore-moves .current').innerText().catch(() => '')).trim();
+    check(who, cur !== 'Nc3' && replies.has(cur) && during === 0 && await redraws() > 0,
+      'a move in the lines still plays when the lines are redrawn while it’s held down (they wait for the release)', `now at ${cur || 'nothing'}, ${during} redraws while held`);
+  }
   // On a computer the panel is as tall as the window and its boxes share that room: in a short
   // window, with your line and the top lines showing, nothing may be squashed over the next box
   const roomy = rv.viewportSize();
