@@ -405,19 +405,28 @@ body.reviewing #auto-turn-row, body.reviewing #bot-row, body.reviewing .hex-rule
   font-weight: 700; color: var(--accent);
 }
 .name-chip[hidden] { display: inline-block; visibility: hidden; }
-/* Sound on/off, beside your name */
+/* Volume, beside your name: the speaker opens a slider under it (0 is silent) */
+.sound-wrap { position: relative; flex: none; }
 .sound-toggle {
-  display: grid; place-items: center; width: calc(1.45em + 14px); height: calc(1.45em + 14px); padding: 0; flex: none;
+  display: grid; place-items: center; width: calc(1.45em + 14px); height: calc(1.45em + 14px); padding: 0;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; cursor: pointer; color: var(--accent);
 }
-.sound-toggle:hover { border-color: var(--muted); }
+.sound-toggle:hover, .sound-toggle[aria-expanded="true"] { border-color: var(--muted); }
 .sound-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .sound-toggle .spk { fill: currentColor; }
 .sound-toggle .mute { display: none; }
-.sound-toggle[aria-pressed="false"] { color: var(--muted); }
-.sound-toggle[aria-pressed="false"] .waves { display: none; }
-.sound-toggle[aria-pressed="false"] .mute { display: inline; }
-.name-chip:hover { border-color: var(--muted); }
+.sound-toggle[data-level="0"] { color: var(--muted); }
+.sound-toggle[data-level="0"] .wave1, .sound-toggle[data-level="0"] .wave2, .sound-toggle[data-level="1"] .wave2 { display: none; }
+.sound-toggle[data-level="0"] .mute { display: inline; }
+.sound-pop {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; width: 220px; display: grid; gap: 8px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.sound-pop[hidden] { display: none; }
+.sound-pop label { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.9rem; }
+.sound-pop output { color: var(--text); font-variant-numeric: tabular-nums; }
+.sound-pop input { width: 100%; accent-color: var(--accent); margin: 0; }
 .name-box .name-field { display: grid; gap: 4px; color: var(--muted); margin-bottom: 8px; }
 .name-box input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; }
 .name-box button[hidden] { display: none; }

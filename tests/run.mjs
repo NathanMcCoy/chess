@@ -250,16 +250,28 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await page.locator('#next').click();
   check(who, (await sounds()).join(' ') === 'move', 'stepping forward one move makes its sound', (await sounds()).join(' '));
 
-  // The sound switch, top right: remembered in this browser
-  const sw = page.locator('#sound-toggle');
-  check(who, await sw.isVisible() && (await sw.getAttribute('aria-pressed')) === 'true', 'sound starts on, with a switch top right');
+  // The volume, top right: the speaker opens a slider (50% to start, 0 is silent), remembered in this browser
+  const sw = page.locator('#sound-toggle'), pop = page.locator('#sound-pop'), vol = page.locator('#volume');
+  check(who, await sw.isVisible() && await pop.isHidden(), 'a speaker button sits top right, its slider closed');
   await sw.click();
-  check(who, (await sw.getAttribute('aria-pressed')) === 'false' && (await page.evaluate(() => localStorage.getItem('chess.sound.v1'))) === 'off', 'clicking it turns sound off');
+  check(who, await pop.isVisible() && (await vol.inputValue()) === '50' && (await page.locator('#volume-text').innerText()) === '50%',
+    'clicking it opens a volume slider, at 50%', await vol.inputValue());
+  await vol.fill('0');
+  check(who, (await sw.getAttribute('data-level')) === '0' && (await page.evaluate(() => localStorage.getItem('chess.volume.v1'))) === '0',
+    'sliding to 0 mutes it, and the speaker shows a cross', await sw.getAttribute('data-level'));
+  await page.locator('#bottom-player').click();
+  check(who, await pop.isHidden(), 'a click elsewhere closes the slider');
   await page.reload();
-  await waitMoves(page, 2, 'after turning sound off');
-  check(who, (await sw.getAttribute('aria-pressed')) === 'false', 'and it stays off after a reload');
+  await waitMoves(page, 2, 'after muting');
+  check(who, (await sw.getAttribute('data-level')) === '0' && (await vol.inputValue()) === '0', 'and the volume is kept after a reload');
   await sw.click();
-  check(who, (await sw.getAttribute('aria-pressed')) === 'true', 'clicking again turns it back on');
+  await vol.fill('80');
+  check(who, (await sw.getAttribute('data-level')) === '2' && (await page.locator('#volume-text').innerText()) === '80%', 'sliding up turns it back on, louder', await page.locator('#volume-text').innerText());
+  await page.keyboard.press('Escape');
+  check(who, await pop.isHidden(), 'Escape closes the slider');
+  const box = await pop.evaluate(el => { el.hidden = false; const r = el.getBoundingClientRect(); el.hidden = true; return { left: r.left, right: r.right }; });
+  check(who, box.left >= 0 && box.right <= await page.evaluate(() => innerWidth), 'the slider fits on the screen', JSON.stringify(box));
+  await page.evaluate(() => localStorage.setItem('chess.volume.v1', '50'));
 
   // The PGN download
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#download').click()]);

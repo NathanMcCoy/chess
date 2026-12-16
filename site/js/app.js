@@ -16,7 +16,7 @@ import {
 import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
 import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
-import { play, heard, soundOn, setSound } from './sound.js';
+import { play, heard, volume, setVolume } from './sound.js';
 
 const $ = id => document.getElementById(id);
 const COLOR_NAME = { w: 'White', b: 'Black' };
@@ -1527,13 +1527,25 @@ $('resume-later').onclick = () => $('resume-box').close();
 
 // --- Start ---------------------------------------------------------------------------------------
 nameChip($('name-chip'));
-function showSound() {
-  const b = $('sound-toggle');
-  b.setAttribute('aria-pressed', String(soundOn()));
-  b.title = soundOn() ? 'Sound on (click to turn off)' : 'Sound off (click to turn on)';
+// Volume: the speaker opens a slider under it; a click elsewhere or Escape closes it
+function showVolume() {
+  const v = volume();
+  $('volume').value = String(v);
+  $('volume-text').textContent = `${v}%`;
+  // The speaker draws no waves at 0 (with a cross), one up to 50, two above
+  $('sound-toggle').dataset.level = v === 0 ? '0' : v <= 50 ? '1' : '2';
+  $('sound-toggle').title = v === 0 ? 'Sound off' : `Volume ${v}%`;
 }
-$('sound-toggle').onclick = () => { setSound(!soundOn()); showSound(); };
-showSound();
+function volumeOpen(open) {
+  $('sound-pop').hidden = !open;
+  $('sound-toggle').setAttribute('aria-expanded', String(open));
+}
+$('sound-toggle').onclick = () => volumeOpen($('sound-pop').hidden);
+$('volume').oninput = e => { setVolume(e.target.value); showVolume(); };
+$('volume').onchange = e => setVolume(e.target.value, { sample: true });   // on letting go: a move, to hear it
+addEventListener('pointerdown', e => { if (!$('sound-pop').hidden && !e.target.closest('.sound-wrap')) volumeOpen(false); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sound-pop').hidden) { volumeOpen(false); $('sound-toggle').focus(); } });
+showVolume();
 onName(() => { if (cur) render(); });
 (async () => {
   const fresh = !currentName();
