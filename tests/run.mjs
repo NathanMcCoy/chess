@@ -520,6 +520,33 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   const line = (await rv.locator('#rv-explore-moves').innerText()).replace(/\s+/g, ' ').trim();
   const replies = new Set(new Chess('rnbqkbnr/pppp1ppp/8/4p3/8/2N2P2/PPPPP1PP/R1BQKBNR b KQkq - 1 2').moves());
   check(who, /^2\. Nc3 \S+$/.test(line) && replies.has(line.split(' ')[2]), 'tapping a move in Stockfish’s lines plays it out in your line', line);
+  // A press held while Stockfish redraws its lines (it does, several times a second, as it searches
+  // deeper) still counts: a click whose button was swapped out between press and release was lost
+  // (CI, Dec 16). Stepping back starts a fresh search; the press is held through its redraws.
+  if (mouse) {
+    await rv.locator('#prev').click();
+    // Found and measured in one go in the page: a redraw between the two would leave nothing to measure
+    const pv = await (await rv.waitForFunction(() => {
+      const r = document.querySelector('#rv-lines .rv-line .pv-move')?.getBoundingClientRect();
+      return r && r.width ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+    })).jsonValue();
+    const redraws = () => rv.evaluate(() => globalThis.__linesRedrawn || 0);
+    // Redraws counted from the press on
+    await rv.evaluate(() => {
+      globalThis.__linesRedrawn = 0;
+      new MutationObserver(() => globalThis.__linesRedrawn++).observe(document.querySelector('#rv-lines'), { childList: true });
+      addEventListener('pointerdown', () => { globalThis.__linesRedrawn = 0; }, { capture: true, once: true });
+    });
+    await rv.mouse.move(pv.x + pv.width / 2, pv.y + pv.height / 2);
+    await rv.mouse.down();
+    await rv.waitForTimeout(700);
+    const during = await redraws();
+    await rv.mouse.up();
+    await rv.waitForTimeout(50);
+    const cur = (await rv.locator('#rv-explore-moves .current').innerText().catch(() => '')).trim();
+    check(who, cur !== 'Nc3' && replies.has(cur) && during === 0 && await redraws() > 0,
+      'a move in the lines still plays when the lines are redrawn while it’s held down (they wait for the release)', `now at ${cur || 'nothing'}, ${during} redraws while held`);
+  }
   // On a computer the panel is as tall as the window and its boxes share that room: in a short
   // window, with your line and the top lines showing, nothing may be squashed over the next box
   const roomy = rv.viewportSize();

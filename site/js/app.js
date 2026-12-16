@@ -837,7 +837,22 @@ function lineButtons(pos, pv, plies = 9) {
   return out;
 }
 
+// While a press is held on the lines, they wait to be redrawn until it's let go: Stockfish redraws them
+// several times a second as it searches, and a button swapped out between press and release loses
+// its click (seen on CI, Dec 16)
+let linesHeld = false, linesWaiting = false;
+$('rv-lines').addEventListener('pointerdown', () => { linesHeld = true; });
+for (const type of ['pointerup', 'pointercancel']) {
+  addEventListener(type, () => {
+    if (!linesHeld) return;
+    linesHeld = false;
+    // After the click (which follows pointerup), so the click lands on the button that was pressed
+    if (linesWaiting) setTimeout(() => { if (linesWaiting) renderLines(); });
+  });
+}
 function renderLines() {
+  if (linesHeld) { linesWaiting = true; return; }
+  linesWaiting = false;
   const box = $('rv-lines');
   box.replaceChildren();
   const head = document.createElement('p');
