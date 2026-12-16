@@ -406,7 +406,9 @@ body.reviewing #auto-turn-row, body.reviewing #bot-row, body.reviewing .hex-rule
 }
 .name-chip[hidden] { display: inline-block; visibility: hidden; }
 /* Volume, beside your name: the speaker opens a slider under it (0 is silent) */
-.sound-wrap { position: relative; flex: none; }
+/* The slider hangs from the header's right edge (not the button, which a long name pushes left), so it never runs off a narrow screen */
+.top-right { position: relative; }
+.sound-wrap { flex: none; }
 .sound-toggle {
   display: grid; place-items: center; width: calc(1.45em + 14px); height: calc(1.45em + 14px); padding: 0;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; cursor: pointer; color: var(--accent);
@@ -419,7 +421,7 @@ body.reviewing #auto-turn-row, body.reviewing #bot-row, body.reviewing .hex-rule
 .sound-toggle[data-level="0"] .wave1, .sound-toggle[data-level="0"] .wave2, .sound-toggle[data-level="1"] .wave2 { display: none; }
 .sound-toggle[data-level="0"] .mute { display: inline; }
 .sound-pop {
-  position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; width: 220px; display: grid; gap: 8px;
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; width: 220px; max-width: calc(100vw - 24px); box-sizing: border-box; display: grid; gap: 8px;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
