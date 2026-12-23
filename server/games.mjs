@@ -38,6 +38,7 @@ const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 export const KEEP = { finished: 90 * DAY, idle: DAY, live: 30 * MINUTE, waiting: DAY, listed: HOUR, aborted: DAY };
 // Time controls, per side: 30 seconds to 3 hours, plus 0 to 3 minutes a move
 const LIMITS = { minMinutes: 0.5, maxMinutes: 180, maxIncrement: 180 };
+const STANDS = 1000;   // how many games' positions are kept worked out (well under 1 MB)
 export const NAME = { min: 3, max: 16 };
 // Each variant's bot: its name and how many levels it has (Stockfish's 1 to 10; the hex bot's 1 to 3)
 export const BOTS = { chess: { name: 'Stockfish', levels: 10 }, hex: { name: 'The bot', levels: 3 } };
@@ -79,7 +80,24 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
   };
   const rules = g => variant(g.variant);
   const position = g => rules(g).replay(g.start, g.moves);
-  const turnOf = g => rules(g).turn(position(g).states.at(-1));
+  // Where a game stands now: its position and whose turn it is. Working it out means playing the whole
+  // game through (about 20 ms for 100 moves), and every list and clock asks, so the newest are kept.
+  const stands = new Map();   // variant, start and moves -> { state, turn }, oldest first
+  const keyOf = (g, moves) => `${g.variant}\n${g.start}\n${moves.join(' ')}`;
+  function keep(g, moves, states) {
+    const at = { state: states.at(-1), turn: rules(g).turn(states.at(-1)) };
+    stands.set(keyOf(g, moves), at);
+    if (stands.size > STANDS) stands.delete(stands.keys().next().value);
+    return at;
+  }
+  function standing(g) {
+    const key = keyOf(g, g.moves), at = stands.get(key);
+    if (!at) return keep(g, g.moves, position(g).states);
+    stands.delete(key);   // to the back of the queue: just used
+    stands.set(key, at);
+    return at;
+  }
+  const turnOf = g => standing(g).turn;
   const timed = g => g.w_base > 0;
   const seated = (g, c) => !!g[`${c}_seat`] || g.bot === c;
   const botName = g => BOTS[g.variant]?.name || 'The bot';
@@ -165,10 +183,10 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
 
   // A game in a list (Live games, View games): who, how it stands, and the position now
   function card(g) {
-    const played = position(g);
+    const { state, turn } = standing(g);
     return {
       id: g.id, variant: g.variant, status: g.status, result: g.result, players: players(g), times: times(g), local: !!g.local,
-      moves: g.moves.length, turn: rules(g).turn(played.states.at(-1)), position: played.states.at(-1),
+      moves: g.moves.length, turn, position: state,
       created: g.created, ended: g.ended, active: g.active,
     };
   }
@@ -307,8 +325,10 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
       if (g.local) throw new GameError(409, 'On one device, just start a new game.');
       if (!['over', 'aborted'].includes(g.status)) throw new GameError(409, 'A rematch can be offered once the game is over.');
       if (!COLOURS.every(s => seated(g, s))) throw new GameError(409, 'Nobody else joined this game: there’s no one to offer a rematch to.');
-      if (g.rematch) {
-        const r = load(g.rematch);
+      // The last offer, unless it's been deleted since (declined and unanswered ones go after a day)
+      let r = null;
+      if (g.rematch) try { r = load(g.rematch); } catch { /* deleted: offer afresh */ }
+      if (r) {
         if (r.status === 'waiting') {
           throw new GameError(409, r.rematch_by === c ? 'You’ve offered a rematch already.' : 'They’ve offered a rematch already: accept it, or decline it first.');
         }
@@ -342,6 +362,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
       if (played.error) throw new GameError(400, 'That isn’t a legal move.');
       const t = now();
       const over = played.result;
+      keep(g, [...g.moves, move], played.states);
       const fields = { moves: [...g.moves, move], draw_offer: null, active: t, ...(over && { status: 'over', result: over }) };
       if (timed(g)) {
         // The mover's time: less this turn (once clocks run), plus their increment

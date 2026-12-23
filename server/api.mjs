@@ -23,6 +23,10 @@ import { HEADERS } from './headers.mjs';
 import { GameError, makeGames } from './games.mjs';
 
 const MAX_BODY = 256 * 1024;
+// Live streams: how many pages may be open on one game and on the list of games, and how many bytes
+// may wait for a page that has stopped reading before it's let go (EventSource reconnects)
+export const STREAMS = { game: 100, lobby: 500, backlog: 1024 * 1024 };
+const push = (res, text) => (res.writableLength > STREAMS.backlog ? res.destroy() : res.write(text));
 
 class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -35,7 +39,8 @@ function reply(res, status, body, extra = {}) {
 
 function readJson(req) {
   return new Promise((ok, fail) => {
-    let size = 0, body = '';
+    let size = 0;
+    const chunks = [];   // joined before decoding: a letter like é can arrive split between two
     req.on('data', d => {
       size += d.length;
       if (size > MAX_BODY) {
@@ -46,9 +51,14 @@ function readJson(req) {
         fail(new ApiError(413, 'That’s too much to send.'));
         return;
       }
-      body += d;
+      chunks.push(d);
     });
-    req.on('end', () => { try { ok(body ? JSON.parse(body) : {}); } catch { fail(new ApiError(400, 'That wasn’t valid JSON.')); } });
+    req.on('end', () => {
+      let data = null;
+      try { data = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { /* refused below */ }
+      if (typeof data !== 'object' || data === null || Array.isArray(data)) return fail(new ApiError(400, 'That wasn’t valid JSON.'));
+      ok(data);
+    });
     req.on('error', fail);
   });
 }
@@ -81,11 +91,12 @@ export function makeApi({ db, now = () => Date.now(), startFrom = false }) {
     if (!open || !open.size) return;
     let data;
     try { data = JSON.stringify(games.get(id)); } catch { return; }
-    for (const res of open) res.write(`event: game\ndata: ${data}\n\n`);
+    for (const res of open) push(res, `event: game\ndata: ${data}\n\n`);
   }
   const STREAM_HEAD = { ...HEADERS, 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' };
   function watch(req, res, id) {
     const first = JSON.stringify(games.get(id));   // a 404 here, before the stream starts, if there's no such game
+    if ((watchers.get(id)?.size || 0) >= STREAMS.game) throw new ApiError(503, 'Too many people are watching this game.');
     res.writeHead(200, STREAM_HEAD);
     res.write(`retry: 3000\nevent: game\ndata: ${first}\n\n`);
     if (!watchers.has(id)) watchers.set(id, new Set());
@@ -108,18 +119,19 @@ export function makeApi({ db, now = () => Date.now(), startFrom = false }) {
     lobbyTimer = setTimeout(() => {
       lobbyTimer = null;
       const data = JSON.stringify(games.lobby(present));
-      for (const res of lobbyWatchers) res.write(`event: lobby\ndata: ${data}\n\n`);
+      for (const res of lobbyWatchers) push(res, `event: lobby\ndata: ${data}\n\n`);
     }, 500);
     lobbyTimer.unref?.();
   }
   function watchLobby(req, res) {
+    if (lobbyWatchers.size >= STREAMS.lobby) throw new ApiError(503, 'Too many people are looking at this list.');
     res.writeHead(200, STREAM_HEAD);
     res.write(`retry: 3000\nevent: lobby\ndata: ${JSON.stringify(games.lobby(present))}\n\n`);
     lobbyWatchers.add(res);
     req.on('close', () => lobbyWatchers.delete(res));
   }
   const beat = setInterval(() => {
-    for (const res of [...[...watchers.values()].flatMap(open => [...open]), ...lobbyWatchers]) res.write(': still here\n\n');
+    for (const res of [...[...watchers.values()].flatMap(open => [...open]), ...lobbyWatchers]) push(res, ': still here\n\n');
   }, 25_000);
   beat.unref?.();
   const who = req => req.headers['cf-connecting-ip'] || req.socket.remoteAddress || '?';
