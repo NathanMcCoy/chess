@@ -564,3 +564,37 @@ test('the browser tests may start a game from a chosen position; it must be a re
   assert.equal(games.get(g.id, g.seat).start, fen);
   assert.throws(() => games.create({ against: 'local', start: 'nonsense', name: 'Ann' }), err(400, /position/));
 });
+
+test('a rematch can be offered again after the last offer has been deleted', () => {
+  const { games, id, w, b, clock } = started();
+  games.resign(id, w);
+  const r = games.rematch(id, w, { color: 'b', times: TEN_FIVE, name: 'Ann' });
+  games.refuse(r.id, b);
+  clock.t += KEEP.aborted + 1000;
+  games.sweep();
+  assert.throws(() => games.get(r.id), err(404), 'the declined offer is gone');
+  const again = games.rematch(id, w, { color: 'b', times: TEN_FIVE, name: 'Ann' });
+  assert.equal(games.get(id, b).rematch.id, again.id);
+});
+
+test('whose turn and the position stay right through moves, take-backs and a repeated line', () => {
+  const { games } = setup();
+  const g = games.create({ against: 'local', name: 'Ann' });
+  const at = () => { const v = games.get(g.id, g.seat), c = games.live().games.find(x => x.id === g.id); return [v.turn, c.turn, c.position.split(' ')[0]]; };
+  const start = at();
+  games.move(g.id, g.seat, 'e2e4');
+  const e4 = at();
+  assert.deepEqual([e4[0], e4[1]], ['b', 'b']);
+  games.undo(g.id, g.seat);
+  assert.deepEqual(at(), start);
+  games.move(g.id, g.seat, 'd2d4');
+  assert.notEqual(at()[2], e4[2]);
+  games.undo(g.id, g.seat);
+  games.move(g.id, g.seat, 'e2e4');
+  assert.deepEqual(at(), e4);
+});
+
+test('names of built-in things are not games', () => {
+  const { games } = setup();
+  for (const variant of ['__proto__', 'constructor', 'toString', ['chess'], 5]) assert.throws(() => games.create({ variant, name: 'Ann' }), err(400, /isn’t a game/));
+});

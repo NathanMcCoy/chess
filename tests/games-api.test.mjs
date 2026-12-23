@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { request } from 'node:http';
 import { start } from '../server/server.mjs';
+import { STREAMS } from '../server/api.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'chess-games-api-'));
 let server, base, ip = 0;
@@ -204,4 +206,36 @@ test('a rematch through the routes: offered, seen on the finished game\'s stream
   assert.equal((await get(`/api/games/${again.body.id}`, { 'X-Seat': joined.body.seat })).body.status, 'playing');
   assert.equal((await post(`/api/games/${id}/rematch`, { name: 'Ann', seat: 'not-a-seat', color: 'w', times: TIMES })).status, 403);
   s.close();
+});
+
+test('odd bodies get a clear answer, and a name split between two packets arrives whole', async () => {
+  for (const body of [null, [], 5, 'x']) assert.equal((await post('/api/games', body)).status, 400, JSON.stringify(body));
+  const body = Buffer.from(JSON.stringify({ name: 'Zoé Ünal', color: 'w', times: TIMES }));
+  const cut = body.indexOf(0xc3) + 1;   // in the middle of the é
+  const made = await new Promise((ok, fail) => {
+    const req = request(`${base}/api/games`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'chess', 'CF-Connecting-IP': '10.2.0.1' } }, res => {
+      let text = '';
+      res.on('data', d => { text += d; });
+      res.on('end', () => ok(JSON.parse(text)));
+    });
+    req.on('error', fail);
+    req.setNoDelay(true);
+    req.write(body.subarray(0, cut));
+    setTimeout(() => req.end(body.subarray(cut)), 60);
+  });
+  assert.equal((await get(`/api/games/${made.id}`)).body.players.w.name, 'Zoé Ünal');
+});
+
+test('only so many pages may watch one game', async () => {
+  const { body: g } = await post('/api/games', { name: 'Ann', color: 'w', times: TIMES });
+  const most = STREAMS.game;
+  STREAMS.game = 2;
+  const open = [stream(g.id), stream(g.id)];
+  try {
+    for (const s of open) assert.equal((await s.ready).status, 200);
+    assert.equal((await get(`/api/games/${g.id}/events`)).status, 503);
+  } finally {
+    STREAMS.game = most;
+    for (const s of open) s.close();
+  }
 });

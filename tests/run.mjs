@@ -786,6 +786,16 @@ async function hexTap(page, name, touch) {
   await page.waitForTimeout(50);   // a person's pace, as for square chess
 }
 const hexMove = async (page, from, to, touch) => { await hexTap(page, from, touch); await hexTap(page, to, touch); };
+// The next move on one device, as soon as the page takes it: it waits for the last move to be saved
+// on the server, which on the live site can take a moment longer than the test does to tap (Dec 17)
+async function hexMoveNext(page, from, to, touch) {
+  for (let i = 0; i < 30; i++) {
+    await hexTap(page, from, touch);
+    if (await page.locator('[data-dest]').count()) return hexTap(page, to, touch);
+    await page.waitForTimeout(100);
+  }
+  throw new Error(`${from} never became movable`);
+}
 const hexMoves = page => page.locator('#moves button').allInnerTexts();
 const hexPieces = page => page.locator('#hexboard .hex-pieces piece');
 
@@ -1047,7 +1057,7 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   check(who, JSON.stringify(await page.locator('[data-dest]').evaluateAll(d => d.map(e => e.dataset.dest))) === '["f6"]', 'the f5 pawn can only go to f6 (f7 is taken)');
   await hexTap(page, 'f6', touch);
   await plies(page, 1, 'f6');
-  await hexMove(page, 'e7', 'e6', touch);
+  await hexMoveNext(page, 'e7', 'e6', touch);
   await plies(page, 2, 'e6');
   check(who, JSON.stringify(await hexMoves(page)) === '["f6","e6"]', 'moves are played and named, both sides on one device', JSON.stringify(await hexMoves(page)));
   if (!touch) await hexArrows(page, who);
@@ -1110,7 +1120,7 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   await page.locator('#flip').click();
   await page.locator('#auto-turn').check();
   check(who, (await page.locator('#bottom-player .name').innerText()) === 'Black', 'with "turn the board", whoever is to move is at the bottom');
-  await hexMove(page, 'e7', 'e6', touch);
+  await hexMoveNext(page, 'e7', 'e6', touch);
   await plies(page, 2, 'e6 again');
   check(who, (await page.locator('#bottom-player .name').innerText()) === 'White', 'and it turns after each move');
   await page.locator('#auto-turn').uncheck();   // White stays at the bottom for what follows

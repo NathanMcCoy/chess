@@ -33,4 +33,5 @@ export const VARIANTS = { [chess.id]: chess, [hex.id]: hex };
 export const DEFAULT_VARIANT = chess.id;
 
 // The variant for an id, or null. Saved games from before variants existed have none: they're chess.
-export const variant = id => VARIANTS[id ?? DEFAULT_VARIANT] || null;
+// (Object.hasOwn: "constructor" and the like are not games)
+export const variant = id => { const k = id ?? DEFAULT_VARIANT; return typeof k === 'string' && Object.hasOwn(VARIANTS, k) ? VARIANTS[k] : null; };
