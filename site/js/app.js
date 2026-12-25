@@ -17,7 +17,7 @@ import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
 import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
 import { play, heard, volume, setVolume } from './sound.js';
-import { judge } from './aura.js';
+import { judge, readBook, small } from './aura.js';
 import { auraFx } from './boards/aurafx.js';
 
 const $ = id => document.getElementById(id);
@@ -208,7 +208,7 @@ function sounds(s) {
   else if (was.status === 'waiting' && now.status === 'playing') play('start');
   if (result && !was.over && s.live && result.score !== '*') {
     const you = isLocal() ? null : cur.you;
-    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', aura.mating ? 3.2 : 0.25);   // aura chess: after the mate's animation
+    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', aura.mating ? 3.8 : 0.25);   // aura chess: after the mate's animation
   }
 }
 function moveSound(line) {
@@ -238,6 +238,26 @@ function auraLook(pos) {
   }
   return looks.get(pos.state);
 }
+// The opening book, fetched the first time aura chess is played (without it, no book moves)
+let bookLoad = null;
+const auraBook = () => (bookLoad ||= fetch('/data/book.json').then(r => r.json()).then(readBook).catch(() => { bookLoad = null; return () => false; }));
+// Before the first aura chess: a warning about the flashing, and the choice of calm effects (prefs.auraFx:
+// 'full' or 'calm'). Until it's answered, nothing is animated.
+function auraWarn() {
+  if (!mode.aura || prefs.auraFx || $('aura-warn').open) return;
+  $('aura-warn').showModal();
+}
+function auraChoose(fx) {
+  prefs.auraFx = fx;
+  savePrefs();
+  $('aura-calm').checked = fx === 'calm';
+  $('aura-warn').close();
+}
+$('aura-full').onclick = () => auraChoose('full');
+$('aura-gentle').onclick = () => auraChoose('calm');
+$('aura-warn').addEventListener('cancel', e => { e.preventDefault(); auraChoose('calm'); });   // Escape: the safe one
+$('aura-calm').checked = prefs.auraFx === 'calm';
+$('aura-calm').onchange = e => auraChoose(e.target.checked ? 'calm' : 'full');
 function auraStop() {
   aura.run++;
   aura.key = aura.seen = null;
@@ -259,6 +279,7 @@ function auraWatch(s) {
 async function auraMove(s) {
   const mine = aura.run, began = performance.now(), { moves: line, state } = s.pos;
   const still = () => mine === aura.run;
+  if (!prefs.auraFx) return;
   const move = { fen: s.played.states[line.length - 1], uci: line.at(-1), prev: line.at(-2) || null };
   const wait = ms => new Promise(r => setTimeout(r, ms));
   try {
@@ -268,9 +289,10 @@ async function auraMove(s) {
       if (!s.live) await wait(150);   // stepping through quickly: only where you stop is looked at
       if (!still()) return;
       const looked = Promise.all([auraLook({ start, moves: line.slice(0, -1), state: move.fen }), auraLook(s.pos)]);
+      const book = await auraBook();
       const [before, after] = (await Promise.race([looked, wait(AURA_LATE_MS)])) || [];
       if (!still() || !before || !after?.[0]) return;
-      what = judge({ ...move, before, after: after[0].score });
+      what = judge({ ...move, before, after: after[0].score, inBook: start === rules.start() && book(state) });
     }
     if (!what) return;
     if (what.kind !== 'mate') await wait(170 - (performance.now() - began));   // the piece lands first (on a mate, the animation brings it)
@@ -279,7 +301,8 @@ async function auraMove(s) {
     const clocks = cur.view.clocks, low = !!cur.you && !!clocks && s.live && clocks[cur.you] - (cur.view.running === cur.you ? performance.now() - cur.at : 0) < 20_000;
     aura.shown.push(what.kind);
     play(`aura-${what.style}`);
-    await fx.play(what, { orientation, camera: !low && !auraHeld });
+    const over = fx.play(what, { orientation, camera: !low && !auraHeld, calm: prefs.auraFx === 'calm' });
+    await (small(what) ? wait(450) : over);   // the bot needn't wait out a small one
   } catch { /* an animation is never worth an error */ } finally {
     if (still() && aura.mating) { aura.mating = false; if (cur) render(); }
   }
@@ -1283,6 +1306,8 @@ function setMode(id) {
   $('mode-short').textContent = mode.short;   // in the narrow menu
   $('tile-new-sub').textContent = `Play a person, ${mode.botRef}, or two players here`;
   $('hex-rules').hidden = mode.id !== 'hex';
+  $('aura-calm-row').hidden = !mode.aura;
+  if (mode.aura) { auraWarn(); auraBook(); }
   // The links to the places keep you in this mode (and still open in a new tab)
   for (const a of document.querySelectorAll('a[data-nav][data-place]')) a.href = home() + a.dataset.place;
 }

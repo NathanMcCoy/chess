@@ -1429,17 +1429,24 @@ async function auraFlow(page, who, { touch }) {
   const settled = () => page.locator('#aura-stage:not(.on)').waitFor();
   const moving = () => page.evaluate(() => getComputedStyle(document.querySelector('.aura-cam')).transform);
 
-  // The mode: its own address and name, and Stockfish to play
+  // The first visit: a warning about the flashing, with calm effects offered; kept in this browser
   await page.goto('/aura');
+  const warn = page.locator('#aura-warn[open]');
+  await warn.waitFor();
+  check(who, /seizures/.test(await warn.innerText()), 'aura chess warns of flashing lights first');
+  await warn.locator('#aura-full').click();
+  await page.reload();
+  // The mode: its own address and name, and Stockfish to play
   await page.locator('#home-board cg-board piece').first().waitFor();
   check(who, (await page.locator('#home-title').innerText()) === 'Aura chess' && await page.locator('#home-hexboard').isHidden(), '/aura is Aura chess, on the square board');
+  check(who, await page.locator('#aura-warn[open]').count() === 0, 'the warning isn’t repeated once answered');
   await newGame(page, { against: 'bot', side: 'w', level: 1 });
   check(who, new URL(page.url()).pathname === '/aura', 'a new game stays in aura chess', page.url());
   await waitStatus(page, /^Your move\.$/, 'the first move');
   await move(page, 'e2', 'e4', touch);
   await waitMoves(page, 2, 'Stockfish answering in aura chess');
   await waitStatus(page, /^Your move\.$/, 'after the reply');
-  check(who, (await shown()) === '', 'an ordinary opening move isn’t animated', await shown());
+  check(who, /^book/.test(await shown()) && await page.locator('.aura-page').isHidden() && (await moving()) === 'none', 'an opening move gets only the small book glint', await shown());
 
   // Checkmate: animated first, then the result (1. f3 e5 2. g4 Qh4#)
   await open(['f2f3', 'e7e5', 'g2g4']);
@@ -1449,8 +1456,11 @@ async function auraFlow(page, who, { touch }) {
   await page.waitForTimeout(700);
   check(who, (await moving()) !== 'none' && await page.locator('.aura-pieces piece.queen.black.hero').count() === 1, 'the camera moves in on the mating queen', await moving());
   await screenshot(page, `${SHOTS}${who}-mate.png`);
+  const counted = await page.waitForFunction(() => { const e = document.querySelector('.aura-earned'); return e.checkVisibility() && e.textContent === '+80,000 AURA'; }, null, { timeout: 5000 }).then(() => true, () => false);
+  check(who, counted && (await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, 'the aura earned is counted up over the page, which gets no wider');
   await page.locator('#gameover:not([hidden])').waitFor();
   check(who, (await moving()) === 'none' && await page.locator('.aura-layer').isHidden(), 'then the board is back as it was, with the result', await moving());
+  check(who, await page.locator('.aura-page').isHidden(), 'and nothing is left over the page');
 
   // The Halloween Gambit: a bold sacrifice, judged by the real Stockfish
   await open(['e2e4', 'e7e5', 'g1f3', 'b8c6', 'b1c3', 'g8f6']);
@@ -1487,6 +1497,14 @@ async function auraFlow(page, who, { touch }) {
   await page.locator('#gameover:not([hidden])').waitFor();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
+  // Calm effects, by the switch beside the board: the same
+  await open(['f2f3', 'e7e5', 'g2g4']);
+  await page.locator('#aura-calm').check();
+  await move(page, 'd8', 'h4', touch);
+  await playing('mate');
+  check(who, (await moving()) === 'none' && await page.locator('.aura-page').isHidden(), 'calm effects leave out the camera and the page effects');
+  await page.locator('#gameover:not([hidden])').waitFor();
+
   // Ordinary chess is as it was
   await open(['f2f3', 'e7e5', 'g2g4'], 'chess');
   await move(page, 'd8', 'h4', touch);
@@ -1521,13 +1539,16 @@ const visitor = () => (remote ? {} : { extraHTTPHeaders: { 'CF-Connecting-IP': `
 async function onDevice(name) {
   const { engine, device, mouse } = DEVICES[name];
   const browser = await engine.launch();
+  // Aura chess in a browser of its own: WebKit allows six connections to a server for the whole
+  // browser, every open game holds one, and one more game open starved the other tests' pages (Dec 25)
+  const auraBrowser = remote ? null : await engine.launch();
   // Each browser is someone who has been before (a display name kept), except the one the chess
   // test starts with, which is a first visit. Names are 3 to 16 characters.
   let n = 0;
   const named = async (context, name = `${name0} ${++n}`) => { await context.addInitScript(v => { try { if (!localStorage.getItem('chess.name.v1')) localStorage.setItem('chess.name.v1', v); } catch { /* about:blank */ } }, name); return context; };
   const name0 = name.slice(0, 7);
-  const run = async (who, test, { fresh = false, ...options } = {}) => {
-    const context = await browser.newContext({ ...device, baseURL: BASE, ...visitor(), ...options });
+  const run = async (who, test, { fresh = false, on = browser, ...options } = {}) => {
+    const context = await on.newContext({ ...device, baseURL: BASE, ...visitor(), ...options });
     if (!fresh) await named(context);
     const { page, errors } = await watchedPage(context);
     try {
@@ -1543,9 +1564,9 @@ async function onDevice(name) {
   await Promise.all([
     run(name, (page, who) => flow(page, who, { touch: !!device.hasTouch, mouse, freshPage }), { acceptDownloads: true, fresh: true }),
     run(`${name} hex`, (page, who) => hexFlow(page, who, { touch: !!device.hasTouch, mouse, freshPage })),
-    ...(remote ? [] : [run(`${name} aura`, (page, who) => auraFlow(page, who, { touch: !!device.hasTouch }))]),   // (it leaves games behind)
+    ...(remote ? [] : [run(`${name} aura`, (page, who) => auraFlow(page, who, { touch: !!device.hasTouch }), { on: auraBrowser })]),   // (it leaves games behind)
   ]);
-  await browser.close();
+  await Promise.all([browser.close(), auraBrowser?.close()]);
 }
 
 const started = Date.now();

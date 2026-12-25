@@ -1,9 +1,13 @@
 // The animations of aura chess, over the square board, after a video the site's owner likes:
+//   book, best   small ones: a glint on the square, nothing else moves
 //   blue   the move flashes, the camera leans in a little
 //   gold   a sacrifice: a flash, its square lit (teal if brilliant), then it catches fire, the board
 //          goes dark around it, and it pulses as the camera swings
 //   mate   the piece flips through the air to its square; chains snap onto the king one by one; he
 //          cracks, and shatters
+// All but the small ones spill off the board: the page goes dark and shakes, sparks and rings cross it, and the
+// aura earned is counted up. The page warns of the flashing
+// first (app.js) and offers calm effects instead; flashes stay at three a second at most.
 //
 //   <div class="aura-stage"> (clips)  >  <div class="aura-cam"> (the camera)  >  the board
 //
@@ -13,11 +17,14 @@
 const PIECE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 // ms: how long; hot, core: the light's colours; fill: the square's (first: before a gold one ignites)
 const LOOK = {
-  gold: { ms: 2350, hot: '255,190,70', core: '255,236,170', fill: ['#e8892a', '#b8541a'], sparks: 70 },
-  mate: { ms: 3700, hot: '255,70,60', core: '255,225,120', fill: ['#d8e63a', '#7fb82a'], sparks: 60 },
-  blue: { ms: 1250, hot: '110,205,255', core: '225,246,255', fill: ['#4fb8f5', '#2a8ad8'], sparks: 26 },
+  gold: { ms: 2700, hot: '255,190,70', core: '255,236,170', fill: ['#e8892a', '#b8541a'], sparks: 200, plume: 130, bolts: 7 },
+  mate: { ms: 4300, hot: '255,70,60', core: '255,225,120', fill: ['#d8e63a', '#7fb82a'], sparks: 200, plume: 130, bolts: 8 },
+  blue: { ms: 1500, hot: '110,205,255', core: '225,246,255', fill: ['#4fb8f5', '#2a8ad8'], sparks: 90, plume: 60, bolts: 3 },
+  best: { ms: 800, hot: '140,225,90', core: '235,255,215', fill: ['#8fd14f', '#5fa32c'], sparks: 16, plume: 0, bolts: 0, small: true },
+  book: { ms: 750, hot: '214,170,115', core: '255,240,215', fill: ['#c79a66', '#9a6f42'], sparks: 0, plume: 0, bolts: 0, small: true },
 };
 const FIRST = { brilliant: ['60,235,205', '#2fe0c4', '#17b59c'], bold: ['255,200,90', '#ffc24a', '#e39a1c'] };
+const AURA = { mate: 80000, brilliant: 8000, bold: 5000, clutch: 6000, royal: 9000, double: 7000, under: 10000, great: 2000, fork: 1500, promotion: 1200, passant: 1000, wins: 1000, threat: 800, check: 700 };
 const CALM_MS = 1500;                          // with reduced motion: the light only
 const IGNITE = 0.45;                           // gold: when the square catches fire (seconds)
 const LAND = 0.7, CHAINS = [1.05, 1.18, 1.31, 1.44], CRACK = 1.95, SHATTER = 2.65;   // mate
@@ -37,6 +44,26 @@ export function auraFx(stage) {
   layer.hidden = tint.hidden = true;
   cam.append(tint, layer);   // the tint on its own: it multiplies the board under it, which it couldn't from inside the layer
 
+  // Over the whole page, never in the way of a press: sparks and rings, and the aura earned
+  const page = make('aura-page'), sky = make('aura-sky', 'canvas'), earned = make('aura-earned');
+  page.setAttribute('aria-hidden', 'true');
+  page.append(sky, earned);
+  page.hidden = true;
+  document.body.append(page);
+  // One soft round flame, drawn many times over for the plume
+  const puffs = {};
+  function puff(rgb) {
+    if (puffs[rgb]) return puffs[rgb];
+    const c = make('', 'canvas'), x = c.getContext('2d');
+    c.width = c.height = 64;
+    const f = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    f.addColorStop(0, `rgba(${rgb},0.55)`); f.addColorStop(0.4, `rgba(${rgb},0.22)`); f.addColorStop(1, `rgba(${rgb},0)`);
+    x.fillStyle = f;
+    x.fillRect(0, 0, 64, 64);
+    return (puffs[rgb] = c);
+  }
+
+  let slow = false;    // this device can't keep up with the full drawing: a lighter one from then on
   let now = null;      // what's playing: { done, moves: [Animation], frame, timer, camera }
   let swallow = false; // the press that ended an animation does nothing else
 
@@ -47,7 +74,7 @@ export function auraFx(stage) {
     clearTimeout(n.timer);
     cancelAnimationFrame(n.frame);
     for (const a of n.moves) a.cancel();
-    layer.hidden = tint.hidden = true;
+    layer.hidden = tint.hidden = page.hidden = true;
     stage.classList.remove('on');
     delete stage.dataset.aura;
     n.done();
@@ -62,13 +89,14 @@ export function auraFx(stage) {
     stage.addEventListener(type, e => { if (swallow) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); } }, { capture: true, passive: false });
   }
 
-  function play(what, { orientation = 'w', camera = true } = {}) {
+  function play(what, { orientation = 'w', camera = true, calm: asked = false } = {}) {
     stop();
     const size = cam.clientWidth;
     if (!size || document.hidden) return Promise.resolve();
-    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (calm) camera = false;
-    const look = LOOK[what.style], mate = what.style === 'mate' && !calm, gold = what.style === 'gold';
+    const calm = asked || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const look = LOOK[what.style], { small = false } = look;
+    if (calm || small) camera = false;
+    const mate = what.style === 'mate' && !calm, gold = what.style === 'gold';
     // A square's column and row on screen, 0 to 7
     const at = sq => { const f = sq.charCodeAt(0) - 97, r = Number(sq[1]) - 1; return orientation === 'b' ? [7 - f, r] : [f, 7 - r]; };
     const [col, row] = at(what.to);
@@ -79,7 +107,8 @@ export function auraFx(stage) {
     layer.className = `aura-layer ${what.style}`;
     tint.className = `aura-tint ${what.style}`;
     badge.classList.toggle('teal', what.kind === 'brilliant');
-    layer.hidden = tint.hidden = false;
+    layer.hidden = false;
+    tint.hidden = small;
     tint.style.setProperty('--x', `${cx * 12.5}%`);
     tint.style.setProperty('--y', `${cy * 12.5}%`);
 
@@ -98,15 +127,15 @@ export function auraFx(stage) {
     badge.style.left = `${clamp((col + 1) * 12.5, 0, 97)}%`;
     badge.style.top = `${clamp(row * 12.5, 3, 100)}%`;
 
-    const ms = calm ? CALM_MS : look.ms, moves = [];
+    const ms = small ? look.ms : calm ? CALM_MS : look.ms, moves = [];
     const t = s => clamp((s * 1000) / ms, 0, 1);   // seconds to a keyframe's offset
     const run = (el, frames) => moves.push(el.animate(frames, { duration: ms, fill: 'both' }));
-    const outAt = 1 - 380 / ms;
+    const outAt = 1 - (small ? 280 : 380) / ms;
     const [fromCol, fromRow] = at(what.from);
     run(layer, [{ opacity: 0 }, { opacity: 1, offset: t(0.1) }, { opacity: 1, offset: outAt }, { opacity: 0 }]);
     // The dark falls as gold ignites; on a mate as the piece comes down
     const dark = calm ? 0.1 : gold ? IGNITE + 0.25 : mate ? LAND : 0.15;
-    run(tint, [{ opacity: 0 }, { opacity: calm ? 0 : 0.25, offset: t(dark * 0.5) }, { opacity: 1, offset: t(dark) }, { opacity: 1, offset: outAt }, { opacity: 0 }]);
+    if (!small) run(tint, [{ opacity: 0 }, { opacity: calm ? 0 : 0.25, offset: t(dark * 0.5) }, { opacity: 1, offset: t(dark) }, { opacity: 1, offset: outAt }, { opacity: 0 }]);
     if (!calm) {
       const pop = mate ? LAND : 0.08;
       const b = 'translate(-50%,-50%) ';
@@ -123,8 +152,8 @@ export function auraFx(stage) {
       const king = pieces.querySelector('.target');
       run(king, [{ opacity: 1 }, { opacity: 1, offset: t(SHATTER) }, { opacity: 0, offset: t(SHATTER + 0.02) }, { opacity: 0, offset: outAt }, { opacity: 1 }]);
     } else if (!calm) {
-      const beat = gold ? [[IGNITE + 0.3, 1.25], [IGNITE + 1, 1.22]] : [];
-      run(hero, [{ transform: 'scale(1)' }, { transform: 'scale(1.3)', offset: t(0.1) }, { transform: 'scale(1.05)', offset: t(0.25) },
+      const beat = gold ? [[IGNITE + 0.3, 1.5], [IGNITE + 1, 1.45]] : [];
+      run(hero, [{ transform: 'scale(1)' }, { transform: `scale(${small ? 1.12 : 1.3})`, offset: t(0.1) }, { transform: 'scale(1.05)', offset: t(0.25) },
         ...beat.flatMap(([when, big]) => [{ transform: 'scale(1.08)', offset: t(when - 0.05) }, { transform: `scale(${big})`, offset: t(when) }, { transform: 'scale(1.1)', offset: t(when + 0.25) }]),
         { transform: 'scale(1.08)', offset: outAt }, { transform: 'scale(1)' }]);
     }
@@ -135,31 +164,95 @@ export function auraFx(stage) {
       const jolt = (x, y, z, tilt, when, size) => [[size, -size], [-size, size * 0.6], [size * 0.4, size * 0.3]].map(([dx, dy], i) => ({ ...pose(x, y, z, tilt, dx, dy), offset: t(when + i * 0.04) }));
       const back = 'cubic-bezier(.6,0,.3,1)', push = 'cubic-bezier(.2,.9,.25,1)';
       if (gold) {
-        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.45, 2, 0.12, 0.8), { ...pose(cx, cy, 1.5, 1.5), offset: t(IGNITE), easing: push },
-          { ...pose(cx, cy, 2.15, 6), offset: t(IGNITE + 0.3) }, { ...pose(cx, cy, 2.2, -4), offset: t(IGNITE + 1) }, { ...pose(cx, cy, 2.2, -6), offset: outAt, easing: back }, home]);
+        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.7, 4, 0.12, 2.5), { ...pose(cx, cy, 1.75, 3), offset: t(IGNITE), easing: push },
+          ...jolt(cx, cy, 2.7, 11, IGNITE + 0.3, 5), { ...pose(cx, cy, 2.6, 3), offset: t(IGNITE + 0.95) }, ...jolt(cx, cy, 2.95, -9, IGNITE + 1, 4), { ...pose(cx, cy, 2.8, -13), offset: outAt, easing: back }, home]);
       } else if (mate) {
         // Following the piece in, then both it and the king (from further back the further apart they
         // are), then the king
         const [kc, kr] = at(what.king), kx = kc + 0.5, ky = kr + 0.5;
         const mx = (cx + kx) / 2, my = (cy + ky) / 2, z = clamp(8 / (Math.max(Math.abs(kx - cx), Math.abs(ky - cy)) + 2.5), 1.12, 1.9);
         run(cam, [{ ...home, easing: 'ease-in-out' }, { ...pose((fromCol + 0.5 + cx) / 2, (fromRow + 0.5 + cy) / 2, 1.3, -4), offset: t(LAND * 0.5), easing: 'ease-in' },
-          ...jolt(mx, my, z, 6, LAND, 1.4), { ...pose(mx, my, z * 1.04, -5), offset: t(CHAINS[0]) }, { ...pose(mx, my, z * 1.08, 5), offset: t(CRACK), easing: 'ease-in' },
-          { ...pose((mx + kx) / 2, (my + ky) / 2, z * 1.25, 2), offset: t(SHATTER - 0.02) }, ...jolt(mx, my, z * 1.1, 4, SHATTER + 0.03, 2), { ...pose(mx, my, z, 3), offset: outAt, easing: back }, home]);
+          ...jolt(mx, my, z, 10, LAND, 5), { ...pose(mx, my, z * 1.04, -9), offset: t(CHAINS[0]) }, { ...pose(mx, my, z * 1.08, 9), offset: t(CRACK), easing: 'ease-in' },
+          { ...pose((mx + kx) / 2, (my + ky) / 2, z * 1.25, 2), offset: t(SHATTER - 0.02) }, ...jolt(mx, my, z * 1.1, 9, SHATTER + 0.03, 7), { ...pose(mx, my, z, 5), offset: outAt, easing: back }, home]);
       } else {
-        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.25, -3, 0.2, 0.25), { ...pose(cx, cy, 1.3, -1.5), offset: outAt, easing: back }, home]);
+        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.6, -7, 0.2, 1.8), { ...pose(cx, cy, 1.7, 3), offset: outAt, easing: back }, home]);
       }
     }
 
     // The fire, sparks and rings, in squares (0 to 8 across)
+    // The page: dark around the board, shaking at each blow, sparks thrown across it
+    const blows = mate ? [[LAND, 260], [SHATTER, 560]] : gold ? [[0.08, 120], [IGNITE + 0.3, 460], [IGNITE + 1, 260]] : [[0.08, 170]];
+    const loud = camera && !calm;
+    if (loud) {
+      page.hidden = false;
+      sky.width = innerWidth; sky.height = innerHeight;
+      const dim = what.style === 'blue' ? 0.45 : 0.82, glow = (spread, a) => `0 0 0 200vmax rgba(4,3,6,${a}), 0 0 ${spread}px ${spread / 4}px rgba(${look.hot},${a})`;
+      run(stage, [{ boxShadow: glow(0, 0) }, { boxShadow: glow(90, dim), offset: t(dark) }, { boxShadow: glow(150, dim), offset: t(dark + 0.7) }, { boxShadow: glow(90, dim), offset: outAt }, { boxShadow: glow(0, 0) }]);
+      const shake = [{ transform: 'none' }];
+      for (const [when, many] of blows) {
+        const far = 4 + many / 28;
+        shake.push({ transform: 'none', offset: t(when) });
+        for (let i = 1; i <= 8; i++) shake.push({ transform: `translate(${((i % 2 ? 1 : -1) * far * (1 - i / 9)).toFixed(1)}px, ${((i % 4 < 2 ? 1 : -1) * far * 0.6 * (1 - i / 9)).toFixed(1)}px)`, offset: t(when + i * 0.045) });
+        shake.push({ transform: 'none', offset: t(when + 0.41) });
+      }
+      run(stage.closest('main') || stage, [...shake, { transform: 'none' }]);
+      const box = stage.getBoundingClientRect(), slam = blows.at(-1)[0] - (gold ? 0.7 : 0);
+      earned.className = `aura-earned ${what.style}`;
+      earned.style.left = `${box.left + box.width / 2}px`;
+      earned.style.top = `${box.top + box.height * (row > 4 !== (what.style === 'mate') ? 0.17 : 0.83)}px`;
+      earned.style.fontSize = `${Math.min(box.width / 8.6, 76)}px`;
+      const put = 'translate(-50%,-50%) rotate(-5deg) ';
+      run(earned, [{ opacity: 0, transform: `${put}scale(5)` }, { opacity: 0, transform: `${put}scale(5)`, offset: t(slam) }, { opacity: 1, transform: `${put}scale(0.9)`, offset: t(slam + 0.14) },
+        { opacity: 1, transform: `${put}scale(1)`, offset: t(slam + 0.24) }, { opacity: 1, transform: `${put}scale(1.12)`, offset: outAt }, { opacity: 0, transform: `${put}scale(1.6)` }]);
+      earned.dataset.from = String(slam);
+    }
+    const total = AURA[what.kind] || 1000, slammed = Number(earned.dataset.from) || 0;
+    let every = slow ? 4 : 1;   // when slow, one spark in four
+    const thrown = loud ? blows.map(([when, many]) => ({ when, from: null, bits: Array.from({ length: many }, () => { const a = Math.random() * 6.283, v = 250 + Math.random() ** 2 * 2100; return [Math.cos(a) * v, Math.sin(a) * v - 120, 1 + Math.random() * 2.6, 0.5 + Math.random() * 1.3]; }) })) : [];
+    function drawPage(s) {
+      if (!loud) return;
+      const c = sky.getContext('2d');
+      c.clearRect(0, 0, sky.width, sky.height);
+      c.globalCompositeOperation = 'lighter';
+      for (const b of thrown) {
+        const age = s - b.when;
+        if (age < 0) continue;
+        if (!b.from) { const h = (b.when === SHATTER && mate ? pieces.querySelector('.target') : hero).getBoundingClientRect(); b.from = [h.left + h.width / 2, h.top + h.height / 2]; }
+        const [x, y] = b.from, p = age / 0.9, drag = (1 - Math.exp(-2.6 * age)) / 2.6, slow = Math.exp(-2.6 * age);
+        if (p < 1) for (const [reach, thick] of [[1, 14], [0.72, 7], [0.45, 4]]) {
+          c.strokeStyle = `rgba(${look.hot},${(1 - p) * 0.55})`;
+          c.lineWidth = thick * (1 - p) + 1;
+          c.beginPath(); c.arc(x, y, 20 + Math.max(innerWidth, innerHeight) * 0.75 * reach * ease(p), 0, 7); c.stroke();
+        }
+        for (let i = 0; i < b.bits.length; i += every) {
+          const [vx, vy, size, life] = b.bits[i];
+          if (age > life) continue;
+          const px = x + vx * drag, py = y + vy * drag + 160 * age * age;
+          c.strokeStyle = `rgba(${size > 2.4 ? look.core : look.hot},${1 - age / life})`;
+          c.lineWidth = size;
+          c.beginPath(); c.moveTo(px, py); c.lineTo(px - vx * slow * 0.035 - 1, py - vy * slow * 0.035 - 1); c.stroke();
+        }
+      }
+      const count = Math.round((total * ease((s - slammed) / 0.7)) / 100) * 100;
+      earned.textContent = `+${count.toLocaleString('en-CA')} AURA`;
+    }
+
     const wide = 8 + 2 * PAD;
-    const px = Math.min(2200, Math.round((size * wide / 8) * Math.min(2, devicePixelRatio || 1) * (camera && what.style !== 'blue' ? 1.4 : 1)));
+    let px = Math.min(slow ? 900 : 2200, Math.round((size * wide / 8) * Math.min(2, devicePixelRatio || 1) * (camera && what.style !== 'blue' ? 1.4 : 1)));
     canvas.width = canvas.height = over.width = over.height = px;
     const g = canvas.getContext('2d'), o = over.getContext('2d');
     const sparks = Array.from({ length: calm ? 0 : look.sparks }, () => {
-      const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 5;
+      const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 9;
       return { x: cx + Math.cos(a) * 0.45, y: cy + Math.sin(a) * 0.45, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.6, size: 0.007 + Math.random() * 0.02, life: 0.5 + Math.random() * 1.2, born: (mate ? LAND : gold ? IGNITE + 0.2 : 0) + Math.random() * 0.3 };
     });
     const flames = Array.from({ length: 4 * 16 }, () => [Math.random() * 6.3, 7 + Math.random() * 16, Math.random()]);
+    const plume = Array.from({ length: calm ? 0 : look.plume }, () => [Math.random(), 0.9 + Math.random() * 1.3, (Math.random() - 0.5) * 1.25]);
+    let struck = -1, bolts = [];
+    // A jagged line out from the square's edge
+    const bolt = () => {
+      const a = Math.random() * 6.283, far = 1.3 + Math.random() * 2.6;
+      return Array.from({ length: 9 }, (_, i) => { const d = 0.55 + (far * i) / 8, j = i ? (Math.random() - 0.5) * 0.5 : 0; return [cx + Math.cos(a) * d - Math.sin(a) * j, cy + Math.sin(a) * d + Math.cos(a) * j]; });
+    };
     const lit = marked.map(t => at(t.square));
     // The mated king: his cracks (each a jagged line down him) and the pieces he breaks into
     const [kx, ky] = lit.length ? [lit[0][0] + 0.5, lit[0][1] + 0.5] : [0, 0];
@@ -169,9 +262,10 @@ export function auraFx(stage) {
       const a = Math.random() * Math.PI * 2, v = 2 + Math.random() * 5;
       return { x: kx + (Math.random() - 0.5) * 0.5, y: ky + (Math.random() - 0.5) * 0.6, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, spin: (Math.random() - 0.5) * 16, corners: Array.from({ length: 3 + (Math.random() * 2 | 0) }, (_, i) => [i * 1.7, 0.05 + Math.random() * 0.11]) };
     });
-    const flashes = calm ? [] : mate ? [[LAND, 0.55], [SHATTER, 0.9]] : gold ? [[0.06, 0.4], [IGNITE + 0.3, 0.25]] : [[0.06, 0.22]];
-    const rings = mate ? [[LAND, 2.6], [LAND + 0.12, 1.8]] : gold ? [[0.1, 1.6], [IGNITE + 0.3, 2.4], [IGNITE + 1, 1.8]] : [[0.05, 2.6], [0.2, 1.8]];
+    const flashes = calm || small ? [] : mate ? [[LAND, 0.8], [SHATTER, 1], [SHATTER + 0.24, 0.6]] : gold ? [[0.06, 0.5], [IGNITE + 0.3, 0.75], [IGNITE + 1, 0.5]] : [[0.06, 0.3]];
+    const rings = mate ? [[LAND, 2.6], [LAND + 0.12, 1.8]] : gold ? [[0.1, 1.6], [IGNITE + 0.3, 2.4], [IGNITE + 1, 1.8]] : small ? [[0.05, 0.7]] : [[0.05, 2.6], [0.2, 1.8]];
     const began = performance.now();
+    let frames = 0;
 
     // Whether a chain from that way would lie across the mating piece
     const crosses = (dx, dy) => { const x = cx - kx, y = cy - ky, d = Math.hypot(x, y); return d < 4.5 && (x * dx + y * dy) / (d * Math.hypot(dx, dy)) > 0.85; };
@@ -204,7 +298,7 @@ export function auraFx(stage) {
           if (p > 0) chain(kx + dx * 4, ky + dy * 4, kx + dx * 0.27, ky + dy * 0.27, p);
         });
         if (s > CRACK) {
-          o.shadowColor = 'rgba(255,120,20,1)'; o.shadowBlur = k * 0.15; o.lineJoin = 'round';
+          o.shadowColor = 'rgba(255,120,20,1)'; o.shadowBlur = slow ? 0 : k * 0.15; o.lineJoin = 'round';
           cracks.forEach((line, i) => {
             const n = Math.ceil(ease((s - CRACK - i * 0.12) / 0.35) * (line.length - 1));
             if (n < 1) return;
@@ -244,6 +338,13 @@ export function auraFx(stage) {
     function draw() {
       if (!now) return;
       const s = (performance.now() - began) / 1000;
+      frames++;
+      if (!slow && !small && s > 0.35 && frames / s < 24) {
+        slow = true;
+        every = 4;
+        px = Math.min(px, 900);
+        canvas.width = canvas.height = over.width = over.height = px;
+      }
       const k = px / wide;
       g.setTransform(k, 0, 0, k, PAD * k, PAD * k);
       g.clearRect(-PAD, -PAD, wide, wide);
@@ -268,7 +369,7 @@ export function auraFx(stage) {
       // Light spilling from the square
       g.globalCompositeOperation = 'lighter';
       const glow = g.createRadialGradient(cx, cy, 0.3, cx, cy, 2.4);
-      glow.addColorStop(0, `rgba(${hot},0.6)`);
+      glow.addColorStop(0, `rgba(${hot},${small ? 0.25 : 0.6})`);
       glow.addColorStop(1, `rgba(${hot},0)`);
       g.fillStyle = glow;
       g.fillRect(-PAD, -PAD, wide, wide);
@@ -305,7 +406,7 @@ export function auraFx(stage) {
         g.globalAlpha = 1;
       }
       g.shadowColor = `rgba(${hot},1)`;
-      g.shadowBlur = k * 0.25;
+      g.shadowBlur = slow ? 0 : k * 0.25;
       g.strokeStyle = `rgba(${look.core},0.95)`;
       g.lineWidth = 0.035;
       g.strokeRect(col, row, 1, 1);
@@ -324,6 +425,27 @@ export function auraFx(stage) {
       }
       g.shadowBlur = 0;
       g.globalCompositeOperation = 'lighter';
+      // The aura itself, roaring up off the piece, and lightning breaking out of it
+      const power = calm || small ? 0 : gold ? 0.25 + 0.75 * fire : mate ? clamp((s - LAND) / 0.2, 0, 1) : 0.8;
+      if (power > 0) {
+        const soft = puff(hot), bright = puff(look.core);
+        for (const [i, [seed, speed, off]] of plume.entries()) {
+          if (slow && i % 3) continue;
+          const p = (s * speed + seed) % 1, big = (0.95 - 0.6 * p) * (0.7 + 0.5 * power), x = cx + off * (1 - p * 0.45) + Math.sin(s * 9 + seed * 40) * 0.09 * p, y = cy + 0.5 - p * 2.7 * power;
+          g.globalAlpha = Math.sin(Math.PI * Math.min(1, p * 1.15)) * (0.2 + 0.4 * Math.min(1, p * 2.5)) * power;
+          g.drawImage(i % 4 ? soft : bright, x - big / 2, y - big / 2, big, big * 1.25);
+        }
+        g.globalAlpha = 1;
+        const tick = Math.floor(s * 13);
+        if (tick !== struck) { struck = tick; bolts = Array.from({ length: look.bolts }, bolt); }
+        g.lineJoin = 'round';
+        for (const [color, thick] of [[`rgba(${hot},${0.4 * power})`, 0.13], [`rgba(${look.core},${0.95 * power})`, 0.032]]) {
+          g.strokeStyle = color; g.lineWidth = thick;
+          g.beginPath();
+          for (const b of bolts) b.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+          g.stroke();
+        }
+      }
       for (const p of sparks) {
         const age = s - p.born;
         if (age < 0 || age > p.life) continue;
@@ -333,6 +455,7 @@ export function auraFx(stage) {
       }
       g.globalCompositeOperation = 'source-over';
       drawOver(s, k);
+      drawPage(s);
       now.frame = requestAnimationFrame(draw);
     }
 

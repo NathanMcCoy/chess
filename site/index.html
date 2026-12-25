@@ -245,6 +245,7 @@
         <button type="button" id="download">Download PGN</button>
       </div>
       <label class="switch" id="auto-turn-row" hidden><input type="checkbox" id="auto-turn"><span>Turn the board to whoever’s move it is</span></label>
+      <label class="switch" id="aura-calm-row" hidden><input type="checkbox" id="aura-calm"><span>Calm effects: no flashing, zoom or shaking</span></label>
       <p class="hint">Right-click and drag to draw an arrow, right-click a square to circle it. Hold Shift, Ctrl or Alt for other colours. Click the board to clear them.</p>
       <details class="hex-rules" id="hex-rules" hidden>
         <summary>How Gliński’s hexagonal chess differs</summary>
@@ -263,6 +264,13 @@
     <h2 id="mode-title">Game mode</h2>
     <div id="mode-list" class="mode-list"></div>
     <div class="row"><button type="button" id="mode-close">Close</button></div>
+  </dialog>
+
+  <!-- Before the first aura chess -->
+  <dialog id="aura-warn" class="box aura-warn" aria-labelledby="aura-warn-title" aria-describedby="aura-warn-text">
+    <h2 id="aura-warn-title">Warning: flashing lights</h2>
+    <p id="aura-warn-text">Aura chess has bright flashes, fast zooms and screen shake, which may trigger seizures in people with photosensitive epilepsy, or motion sickness. Calm effects leave all of that out. You can switch at any time beside the board.</p>
+    <div class="row"><button type="button" id="aura-gentle">Calm effects</button><button type="button" id="aura-full" class="primary">Full effects</button></div>
   </dialog>
 
   <!-- Coming back to a game you were playing -->

@@ -3,7 +3,7 @@
 // presses a key, so the first press switches it on; a move before that simply makes no sound.
 //
 //   play(name)   'move', 'capture', 'castle', 'check', 'promote', 'start', 'win', 'lose', 'end',
-//                and aura chess's 'aura-blue', 'aura-gold', 'aura-mate'
+//                and aura chess's 'aura-book', 'aura-best', 'aura-blue', 'aura-gold', 'aura-mate'
 //   volume(), setVolume(0-100)   kept in this browser; 50 unless changed, 0 is silent
 //   heard        the names played so far, newest last (the tests read it)
 const KEY = 'chess.volume.v1';
@@ -134,17 +134,19 @@ const SOUNDS = {
   castle: (c, t) => { knock(c, t); knock(c, t + 0.13, { pitch: 0.92 }); },
   check: (c, t) => { knock(c, t, { gain: 0.4 }); tone(c, t + 0.03, 1175, { len: 0.35, gain: 0.05 }); },
   promote: (c, t) => { knock(c, t); notes(c, t + 0.04, [784, 1047], 0.08, { len: 0.4, gain: 0.05 }); },
-  'aura-blue': (c, t) => { rush(c, t, { len: 0.16, gain: 0.06 }); notes(c, t + 0.14, [988, 1319], 0.07, { len: 0.5, gain: 0.05 }); },
-  'aura-gold': (c, t) => { hit(c, t + 0.06, { len: 0.4, gain: 0.18 }); rush(c, t + 0.35, { len: 0.4 }); hit(c, t + 0.75); notes(c, t + 0.75, [587, 880, 1175, 1760], 0.06, { len: 1, gain: 0.05 }); },
+  'aura-book': (c, t) => rush(c, t, { len: 0.1, gain: 0.02 }),
+  'aura-best': (c, t) => tone(c, t, 1319, { len: 0.3, gain: 0.025 }),
+  'aura-blue': (c, t) => { hit(c, t + 0.12, { len: 0.6, gain: 0.35 }); rush(c, t, { len: 0.16, gain: 0.06 }); notes(c, t + 0.14, [988, 1319], 0.07, { len: 0.5, gain: 0.05 }); },
+  'aura-gold': (c, t) => { hit(c, t + 0.06, { len: 0.4, gain: 0.18 }); rush(c, t + 0.35, { len: 0.4 }); hit(c, t + 0.75, { from: 200, to: 30, len: 1.6, gain: 0.7 }); rush(c, t + 0.76, { len: 0.3, gain: 0.3 }); hit(c, t + 1.45, { from: 170, to: 32, len: 1.1, gain: 0.55 }); notes(c, t + 0.75, [587, 880, 1175, 1760], 0.06, { len: 1, gain: 0.05 }); },
   // In time with the animation (boards/aurafx.js): the landing, four chains, the cracks, the shatter
   'aura-mate': (c, t) => {
     rush(c, t, { len: 0.68 });
-    hit(c, t + 0.7);
+    hit(c, t + 0.7, { from: 190, to: 34, len: 0.9, gain: 0.65 });
     for (const [i, at] of [1.05, 1.18, 1.31, 1.44].entries()) { knock(c, t + at + 0.1, { pitch: 2.6 + i * 0.2, gain: 0.22, click: 1 }); knock(c, t + at + 0.15, { pitch: 3.3, gain: 0.12, click: 1 }); }
     for (const at of [1.95, 2.07, 2.19]) knock(c, t + at, { pitch: 1.7, gain: 0.25, click: 1.6, len: 0.4 });
     rush(c, t + 2.3, { len: 0.34, gain: 0.16 });
-    hit(c, t + 2.65, { from: 190, to: 32, len: 1.3, gain: 0.42 });
-    rush(c, t + 2.66, { len: 0.12, gain: 0.25 });
+    hit(c, t + 2.65, { from: 230, to: 26, len: 2, gain: 0.9 });
+    rush(c, t + 2.66, { len: 0.5, gain: 0.45 });
   },
   start: (c, t) => notes(c, t, [659, 988], 0.12, { len: 0.6 }),
   win: (c, t) => notes(c, t, [523, 659, 784], 0.11, { len: 0.8 }),
