@@ -1450,9 +1450,10 @@ async function auraFlow(page, who, { touch }) {
   await page.waitForTimeout(700);
   check(who, (await moving()) !== 'none' && await page.locator('.aura-pieces piece.queen.black.hero').count() === 1, 'the camera moves in on the mating queen', await moving());
   check(who, (await page.locator('.aura-earned').getAttribute('data-name')).length > 0 && (await page.locator('#aura-stage').getAttribute('data-end')).length > 0, 'the checkmate has its ending, named');
+  const counting = page.waitForFunction(() => { const e = document.querySelector('.aura-earned'); return e.checkVisibility() && e.textContent === '+80,000 AURA'; }, null, { timeout: 5000 }).then(() => true, () => false);   // (from before the screenshot, which holds the page up)
   await screenshot(page, `${SHOTS}${who}-mate.png`);
-  const counted = await page.waitForFunction(() => { const e = document.querySelector('.aura-earned'); return e.checkVisibility() && e.textContent === '+80,000 AURA'; }, null, { timeout: 5000 }).then(() => true, () => false);
-  check(who, counted && (await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, 'the aura earned is counted up over the page, which gets no wider');
+  const counted = await counting, extra = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  check(who, counted && extra <= 0, 'the aura earned is counted up over the page, which gets no wider', `counted: ${counted}, ${extra}px over`);
   await page.locator('#gameover:not([hidden])').waitFor();
   check(who, (await moving()) === 'none' && await page.locator('.aura-layer').isHidden(), 'then the board is back as it was, with the result', await moving());
   check(who, await page.locator('.aura-page').isHidden(), 'and nothing is left over the page');
@@ -1504,6 +1505,27 @@ async function auraFlow(page, who, { touch }) {
     await settled();
     check(who, await page.locator('.aura-page').isHidden() && (await moving()) === 'none', `${from}${to}: over, with nothing left behind`, `${await shown()}${end || ''}`);
   }
+
+  // The aura replay: a finished game made without aura effects, played to the song, a move on each beat
+  await open(['e2e4', 'e7e5', 'f1c4', 'b8c6', 'd1h5', 'g8f6', 'h5f7'], false);
+  await page.evaluate(() => { document.querySelector('#go-close').click(); });
+  const box2 = page.locator('#aura-replay');
+  await box2.check();
+  await page.waitForFunction(() => chessReplay.length >= 7, null, { timeout: 30000 });
+  await playing('mate');
+  await screenshot(page, `${SHOTS}${who}-replay.png`);
+  const log = await page.evaluate(() => chessReplay.map(m => ({ ...m })));
+  check(who, log.map(m => m.ply).join() === '1,2,3,4,5,6,7' && log[0].beat === 4 && log.at(-1).kind === 'mate', 'the aura replay plays the whole game, to the mate', JSON.stringify(log));
+  check(who, log.every(m => m.late > -30) && log.map(m => m.late).sort((a, b) => a - b)[3] < 120, 'each move on its beat', log.map(m => m.late).join());
+  await page.waitForFunction(() => !document.querySelector('#aura-replay').checked, null, { timeout: 15000 });
+  check(who, await page.locator('#aura-stage.on').count() === 0 && await page.locator('.aura-page').isHidden() && (await moving()) === 'none', 'and at the end it stops by itself, the board as it was');
+  await page.locator('#first').click();
+  await box2.check();
+  await page.waitForFunction(() => chessReplay.length >= 1, null, { timeout: 15000 });
+  await box2.uncheck();
+  const stoppedAt = await page.evaluate(() => chessReplay.length);
+  await page.waitForTimeout(1600);
+  check(who, (await page.evaluate(() => chessReplay.length)) === stoppedAt, 'unticking it stops it there');
 
   // Ordinary chess is as it was
   await open(['f2f3', 'e7e5', 'g2g4'], false);

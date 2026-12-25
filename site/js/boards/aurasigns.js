@@ -3,7 +3,8 @@
 //
 // A sign is (o, s, e): o draws in squares (0 to 8 across the board), s is the seconds since the start, and e
 // is { cx, cy: the move's square; fx, fy: where it came from; king: [x, y]; targets: [[x, y]]; bits:
-// random numbers, the same through one animation; slow: draw less; hot, core: "r,g,b" }.
+// random numbers, the same through one animation; slow: draw less; hot, core: "r,g,b"; pts: what it's aimed
+// at (the targets, else the king); hit, end: when it strikes and when it must be gone }.
 // Gold ones hit at 0.75 s and 1.45 s, mates at 0.7 (landing), 1.95 and 2.65 (the end): signs keep to that.
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const ease = p => 1 - (1 - clamp(p)) ** 3;
@@ -36,7 +37,7 @@ function dot(o, x, y, r, rgb, a) {
 function path([x1, y1], [x2, y2], p, j, bits, seed = 0, steps = 12) {
   const len = Math.hypot(x2 - x1, y2 - y1) || 1, nx = -(y2 - y1) / len, ny = (x2 - x1) / len;
   return Array.from({ length: steps + 1 }, (_, i) => {
-    const q = (i / steps) * p, off = i && i < steps ? (bits[(seed + i * 3) % bits.length][0] - 0.5) * j : 0;
+    const q = (i / steps) * p, off = i && i < steps ? (bits[(((seed + i * 3) % bits.length) + bits.length) % bits.length][0] - 0.5) * j : 0;
     return [x1 + (x2 - x1) * q + nx * off, y1 + (y2 - y1) * q + ny * off];
   });
 }
@@ -206,8 +207,206 @@ const SIGNS = {
   },
 };
 
+// Signs any kind of move can wear, so the same kind twice running needn't look the same (LOOKS below)
+const shine = (s, e, inn = 0.15) => clamp(s / inn) * clamp((e.end - s) / 0.35);
+const POOL = {
+  // Bars slam down around it
+  cage(o, s, e) {
+    e.pts.forEach(([x, y], i) => {
+      const p = ease((s - e.hit + 0.14 - i * 0.07) / 0.16), a = shine(s, e), up = (1 - p) * 6;
+      if (p <= 0) return;
+      for (let b = -2; b <= 2; b++) ray(o, [[x + b * 0.27, y - 0.68 - up], [x + b * 0.27, y + 0.6 - up]], e.hot, e.core, a, 0.055);
+      for (const d of [-0.68, 0.6]) ray(o, [[x - 0.66, y + d - up], [x + 0.66, y + d - up]], e.hot, e.core, a, 0.075);
+      const q = (s - e.hit - i * 0.07) / 0.5;
+      if (q > 0 && q < 1) ring(o, x, y + 0.6, 0.5 + ease(q) * 1.3, e.core, 1 - q, 0.07);
+    });
+  },
+  // Teeth close on it, from above and below
+  jaws(o, s, e) {
+    e.pts.forEach(([x, y], i) => {
+      const p = ease((s - e.hit + 0.2 - i * 0.07) / 0.2), a = shine(s, e), gap = 2.6 - 2.12 * p + 0.03 * Math.sin(s * 20) * p;
+      for (const side of [-1, 1]) {
+        o.beginPath();
+        o.moveTo(x - 1.1, y + side * (gap + 0.75));
+        for (let k = 0; k <= 8; k++) o.lineTo(x - 1.1 + k * 0.275, y + side * (gap + (k % 2 ? 0 : 0.42)));
+        o.lineTo(x + 1.1, y + side * (gap + 0.75));
+        o.closePath();
+        o.fillStyle = `rgba(${e.core},${0.92 * a})`; o.fill();
+        o.strokeStyle = `rgba(${e.hot},${a})`; o.lineWidth = 0.06; o.stroke();
+      }
+    });
+  },
+  // A burning trail: where it came from, where it stands, what it's after
+  trail(o, s, e) {
+    const legs = [[e.fx, e.fy], [e.cx, e.cy]], a = shine(s, e, 0.05);
+    for (const [i, pt] of e.pts.entries()) {
+      const run = i ? [legs[1], pt] : [...legs, pt], many = e.slow ? 40 : 130;
+      for (let k = 0; k < many; k++) {
+        const at = (k / many) * (run.length - 1), p = ease((s - 0.03) / (e.hit + 0.1)) * (run.length - 1);
+        if (at > p) break;
+        const leg = Math.min(run.length - 2, Math.floor(at)), q = at - leg, [bx, by, bz] = e.bits[(k * 3 + i * 40) % 200], lick = (by + s * (1.2 + bz)) % 1;
+        dot(o, run[leg][0] + (run[leg + 1][0] - run[leg][0]) * q + (bx - 0.5) * 0.3, run[leg][1] + (run[leg + 1][1] - run[leg][1]) * q - lick * 0.85, 0.17 * (1 - lick) + 0.03, lick < 0.2 ? '255,240,170' : lick < 0.5 ? '255,170,40' : '255,75,15', a * (1 - lick * 0.7) * 0.8);
+      }
+    }
+  },
+  // Its heartbeat, right across the board
+  pulse(o, s, e) {
+    const [x, y] = e.pts[0], p = ease((s - 0.05) / (e.hit + 0.15)), a = shine(s, e, 0.05), wave = [];
+    for (let i = 0; i <= 130 * p; i++) {
+      const px = -2 + i * (12 / 130), d = px - x, beat = (c, tall) => (Math.abs(d - c) < 0.42 ? Math.sin(((d - c) / 0.42) * Math.PI) * tall : 0);
+      wave.push([px, y - beat(0, 1.15) - beat(-1.7, 0.35) - beat(1.7, 0.6) - beat(3.4, 0.35) - beat(-3.4, 0.35)]);
+    }
+    if (wave.length > 1) ray(o, wave, e.hot, e.core, a, 0.075);
+    for (let i = 0; i < 3; i++) { const q = (s - e.hit - i * 0.35) / 0.5; if (q > 0 && q < 1) ring(o, x, y, 0.45 + ease(q) * 0.7, e.hot, (1 - q) * a, 0.14); }
+  },
+  // Swords fly in from all round, and stop at its throat
+  blades(o, s, e) {
+    e.pts.forEach(([x, y], j) => {
+      const n = e.pts.length > 1 ? 5 : 8, a = shine(s, e);
+      for (let i = 0; i < n; i++) {
+        const p = ease((s - e.hit + 0.2 - i * 0.035) / 0.2), at = (i / n) * TAU + 0.3 + j, far = 0.62 + (1 - p) * 5;
+        if (p <= 0) continue;
+        o.save();
+        o.translate(x + Math.cos(at) * far, y + Math.sin(at) * far); o.rotate(at);
+        o.globalAlpha = a;
+        o.beginPath(); o.moveTo(0, 0); o.lineTo(0.22, -0.08); o.lineTo(1.05, -0.08); o.lineTo(1.05, 0.08); o.lineTo(0.22, 0.08); o.closePath();
+        o.fillStyle = `rgba(${e.core},1)`; o.fill();
+        o.strokeStyle = `rgba(${e.hot},1)`; o.lineWidth = 0.045; o.stroke();
+        o.fillStyle = `rgba(${e.hot},1)`; o.fillRect(1.05, -0.2, 0.09, 0.4); o.fillRect(1.14, -0.05, 0.32, 0.1);
+        o.restore();
+      }
+    });
+  },
+  // The lights go down, and a spotlight finds it
+  spot(o, s, e) {
+    const a = shine(s, e), p = ease((s - 0.1) / (e.hit + 0.05)), sway = (1 - p) * 3.4;
+    o.fillStyle = `rgba(4,4,14,${0.62 * a})`;
+    o.beginPath(); o.rect(-2, -2, 12, 12);
+    const lit = e.pts.map(([x, y], i) => [x + Math.sin(s * 7 + i * 2) * sway, y + Math.cos(s * 5 + i) * sway * 0.6]);
+    for (const [x, y] of lit) { o.moveTo(x + 0.95, y); o.arc(x, y, 0.95, 0, TAU, true); }
+    o.fill('evenodd');
+    for (const [x, y] of lit) {
+      const light = o.createLinearGradient(0, -2, 0, y + 0.9);
+      light.addColorStop(0, `rgba(${e.core},${0.5 * a})`); light.addColorStop(1, `rgba(${e.hot},${0.14 * a})`);
+      o.fillStyle = light;
+      o.beginPath(); o.moveTo(x - 0.1, -2); o.lineTo(x + 0.1, -2); o.lineTo(x + 0.95, y); o.lineTo(x - 0.95, y); o.fill();
+      ring(o, x, y, 0.95, e.core, a, 0.06);
+    }
+  },
+  // A magic circle turns under it
+  glyph(o, s, e) {
+    const a = shine(s, e), g = ease((s - 0.05) / e.hit), r = 2.3 * g;
+    if (r <= 0.1) return;
+    for (const [far, w] of [[1, 0.06], [0.88, 0.025], [0.45, 0.04]]) ring(o, e.cx, e.cy, r * far, e.hot, a, w);
+    for (const turn of [s * 0.9, s * 0.9 + TAU / 6]) ray(o, [0, 1, 2, 0].map(i => [e.cx + Math.cos(turn + (i * TAU) / 3) * r * 0.88, e.cy + Math.sin(turn + (i * TAU) / 3) * r * 0.88]), e.hot, e.core, a, 0.045);
+    for (let i = 0; i < 24; i++) {
+      const at = (i / 24) * TAU - s * 0.6, long = i % 3 ? 0.1 : 0.26;
+      ray(o, [[e.cx + Math.cos(at) * r * 1.04, e.cy + Math.sin(at) * r * 1.04], [e.cx + Math.cos(at) * (r * 1.04 + long), e.cy + Math.sin(at) * (r * 1.04 + long)]], e.hot, e.core, a, 0.035);
+    }
+  },
+  // Wings of light unfold from it
+  wings(o, s, e) {
+    const a = shine(s, e), open = ease((s - 0.08) / (e.hit + 0.15)), flap = Math.sin(s * 5) * 0.07;
+    for (const side of [-1, 1]) for (let i = 0; i < 9; i++) {
+      const up = (-1.25 + i * 0.21) * open + flap + (1 - open) * 1.2, len = (3.4 - i * 0.26) * open;
+      if (len <= 0.05) continue;
+      const tip = [e.cx + side * (0.35 + Math.cos(up) * len), e.cy + Math.sin(up) * len], bend = [e.cx + side * (0.3 + len * 0.4), e.cy + Math.sin(up) * len * 0.75 - 0.35];
+      o.beginPath(); o.moveTo(e.cx + side * 0.35, e.cy + 0.1);
+      o.quadraticCurveTo(bend[0], bend[1] - 0.12, ...tip); o.quadraticCurveTo(bend[0], bend[1] + 0.26, e.cx + side * 0.35, e.cy + 0.1);
+      o.fillStyle = `rgba(${i % 2 ? e.hot : e.core},${a * 0.6})`; o.fill();
+      o.strokeStyle = `rgba(${e.core},${a * 0.8})`; o.lineWidth = 0.025; o.stroke();
+    }
+  },
+  // The board lights up square by square, outward
+  tiles(o, s, e) {
+    const a = shine(s, e), col = e.cx - 0.5, row = e.cy - 0.5;
+    for (let x = 0; x < 8; x++) for (let y = 0; y < 8; y++) {
+      const far = Math.max(Math.abs(x - col), Math.abs(y - row)), age = s - 0.08 - far * 0.08;
+      if (!far || age <= 0) continue;
+      const lit = Math.max(0.42, Math.exp(-age * 2)) * a, small = 0.44 * ease(age / 0.18);
+      o.fillStyle = `rgba(${(x + y) % 2 ? e.hot : e.core},${lit * 0.8})`;
+      o.fillRect(x + 0.5 - small, y + 0.5 - small, small * 2, small * 2);
+    }
+  },
+  // Stars in orbit
+  orbit(o, s, e) {
+    const a = shine(s, e), open = ease(s / (e.hit + 0.2));
+    for (let k = 0; k < 3; k++) for (let i = 0; i < (e.slow ? 8 : 20); i++) {
+      const at = s * 5.2 + k * 2.1 - i * 0.075, tilt = (k * Math.PI) / 3, x = Math.cos(at) * 2.2 * open, y = Math.sin(at) * 0.75 * open;
+      dot(o, e.cx + x * Math.cos(tilt) - y * Math.sin(tilt), e.cy + x * Math.sin(tilt) + y * Math.cos(tilt), i ? 0.13 * (1 - i / 20) : 0.19, i ? e.hot : e.core, a * (1 - i / 20));
+    }
+  },
+  // Arrows streaming the way it went
+  chevrons(o, s, e) {
+    const dx = e.cx - e.fx, dy = e.cy - e.fy, len = Math.hypot(dx, dy) || 1, a = shine(s, e);
+    o.translate(e.cx, e.cy); o.rotate(Math.atan2(dy, dx));
+    for (let i = 0; i < 9; i++) {
+      const p = (i / 9 + s * 0.9) % 1, x = -len - 1 + p * (len + 5);
+      ray(o, [[x - 0.45, -0.6], [x, 0], [x - 0.45, 0.6]], e.hot, e.core, a * Math.sin(p * Math.PI), 0.1);
+    }
+  },
+  // Petals on the wind
+  petals(o, s, e) {
+    const a = shine(s, e);
+    for (const [i, [x, y, z]] of e.bits.slice(0, e.slow ? 25 : 75).entries()) {
+      const px = ((x * 13 + s * (1.8 + z * 2)) % 13) - 2.5, py = ((y * 13 + s * (0.9 + y)) % 13) - 2.5 + Math.sin(s * 3 + i) * 0.25;
+      o.save();
+      o.translate(px, py); o.rotate(s * (2 + z * 3) + i);
+      o.fillStyle = `rgba(${i % 3 ? e.hot : e.core},${a * 0.9})`;
+      o.beginPath(); o.ellipse(0, 0, 0.09 + z * 0.09, (0.05 + z * 0.05) * (0.4 + 0.6 * Math.abs(Math.sin(s * 4 + i))), 0, 0, TAU); o.fill();
+      o.restore();
+    }
+  },
+  // A dragon of light coils in from the edge, and round it
+  dragon(o, s, e) {
+    const a = shine(s, e), head = ease(s / (e.hit + 0.6)) * 11 + s * 1.2, body = [];
+    const at = q => { const r = 0.95 + 5.5 * Math.max(0, 1 - q / 8) ** 1.6, w = q * 1.05 + e.bits[0][0] * TAU; return [e.cx + Math.cos(w) * r, e.cy + Math.sin(w) * r * 0.9 + Math.sin(q * 5 - s * 8) * 0.12]; };
+    for (let q = Math.max(0, head - 6.5); q <= head; q += 0.12) body.push(at(q));
+    if (body.length < 3) return;
+    for (let i = 3; i < body.length; i += 3) ray(o, body.slice(i - 3, i + 1), e.hot, e.core, a, 0.03 + 0.15 * (i / body.length));
+    const [x, y] = body.at(-1), [bx, by] = body.at(-3), w = Math.atan2(y - by, x - bx);
+    o.translate(x, y); o.rotate(w);
+    o.globalAlpha = a;
+    o.beginPath(); o.moveTo(0.55, 0); o.lineTo(0.1, -0.26); o.lineTo(-0.35, -0.42); o.lineTo(-0.15, 0); o.lineTo(-0.35, 0.42); o.lineTo(0.1, 0.26); o.closePath();
+    o.fillStyle = `rgba(${e.core},1)`; o.fill(); o.strokeStyle = `rgba(${e.hot},1)`; o.lineWidth = 0.06; o.stroke();
+  },
+};
+
 // How a mated king goes (aura.js picks which; 'chains', the first, is drawn in aurafx.js)
 const ENDS = {
+  // Ice climbs over him, and bursts
+  ice(o, s, e) {
+    const [x, y] = e.king, p = ease((s - 1.05) / 1.1), out = clamp((s - 2.65) / 0.9), a = clamp((s - 1.05) / 0.2) * (1 - out);
+    if (a <= 0) return;
+    for (let i = 0; i < 11; i++) {
+      const at = (i / 11) * TAU + e.bits[i][0] * 0.4, tall = (0.75 + e.bits[i][1] * 0.8) * p, wide = 0.2 + e.bits[i][2] * 0.12, fly = out * (2 + e.bits[i][1] * 3);
+      o.save();
+      o.translate(x + Math.cos(at) * (0.12 + fly), y + Math.sin(at) * (0.12 + fly)); o.rotate(at + out * 2);
+      o.beginPath(); o.moveTo(0, -wide); o.lineTo(tall * 0.75, -wide * 0.7); o.lineTo(tall, 0); o.lineTo(tall * 0.75, wide * 0.7); o.lineTo(0, wide); o.closePath();
+      o.fillStyle = `rgba(${i % 2 ? e.hot : e.core},${0.5 * a})`; o.fill();
+      o.strokeStyle = `rgba(${e.core},${a})`; o.lineWidth = 0.03; o.stroke();
+      o.restore();
+    }
+  },
+  // He goes up in flames
+  burn(o, s, e) {
+    const [x, y] = e.king, p = clamp((s - 1.05) / 0.9) * clamp((3.7 - s) / 0.8), big = 1 + 0.9 * clamp((s - 2.3) / 0.35);
+    if (p <= 0) return;
+    for (const [bx, by, bz] of e.bits.slice(0, e.slow ? 60 : 200)) {
+      const q = (by + s * (0.9 + bz)) % 1;
+      dot(o, x + (bx - 0.5) * (1.1 - q * 0.6) * big + Math.sin(s * 8 + bz * 9) * 0.1 * q, y + 0.5 - q * 2 * big * p, (0.17 * (1 - q) + 0.03) * big, q < 0.18 ? e.core : q < 0.65 ? e.hot : '120,20,5', p * (1 - q) * 0.7);
+    }
+  },
+  // Three bolts out of the sky, the last the worst
+  smite(o, s, e) {
+    for (const [i, when] of [1.15, 1.95, 2.65].entries()) {
+      const age = s - when, long = i === 2 ? 0.9 : 0.55;
+      if (age < 0 || age > long) continue;
+      const a = 1 - age / long, seed = i * 17 + Math.floor(age * 8) * 11, [x, y] = e.king;
+      for (const from of i === 2 ? [[x - 3, -2], [x, -2], [x + 3, -2]] : [[x + (i ? 2 : -2), -2]]) ray(o, path(from, e.king, 1, 1.1, e.bits, seed + from[0] * 3 | 0, 13), e.hot, e.core, a, i === 2 ? 0.16 : 0.1);
+      ring(o, x, y, 0.3 + ease(age / long) * (1.6 + i * 0.6), e.core, a, 0.1 * a + 0.02);
+    }
+  },
   // A column of light comes down on him
   beam(o, s, e) {
     const [x] = e.king, aim = clamp((s - 1.05) / 0.2), full = ease((s - 1.95) / 0.3), gone = clamp((s - 2.75) / 0.8), a = 1 - gone;
@@ -252,11 +451,12 @@ const ENDS = {
   },
 };
 
-export function sign(o, s, what, e) {
-  const draw = what.end ? ENDS[what.end] : SIGNS[what.kind];
+export function sign(o, s, what, e, look = lookOf(what)) {
+  const draw = what.end ? ENDS[what.end] : look.sign ? POOL[look.sign] : SIGNS[what.kind];
   if (!draw) return;
+  const gold = what.style === 'gold';
   o.save();
-  draw(o, s, e);
+  draw(o, s, { ...e, pts: e.targets.length ? e.targets : [e.king], hit: gold ? 0.75 : 0.3, end: gold ? 2.6 : 1.4 });
   o.restore();
 }
 
@@ -285,4 +485,34 @@ export const ENDINGS = {
   slash: { name: 'EXECUTED', hot: '255,45,75', core: '255,235,240', fill: ['#f4f4f8', '#a8a8b8'], tint: tint('#f0d8dc', '#9a4a58', '#4a1420', '#17060a'), badge: '#50505e', edge: '#5e0012', bolts: 0, plume: 50 },
   void: { name: 'ERASED', hot: '165,75,255', core: '235,215,255', fill: ['#9a50f0', '#4a1696'], tint: tint('#d9c0ff', '#6a48a0', '#2a1a50', '#0c0720'), badge: '#7a35d8', text: '#f6efff', edge: '#30086e', danger: '#3a1170', bolts: 3 },
   dust: { name: 'REDUCED TO DUST', hot: '225,185,125', core: '255,245,220', fill: ['#ecd09a', '#a87c42'], tint: tint('#ffeccb', '#a88a62', '#594632', '#211911'), badge: '#a0743a', edge: '#573510', danger: '#a5683a', bolts: 0, plume: 60 },
+  ice: { name: 'FROZEN', hot: '110,195,255', core: '240,250,255', fill: ['#d6f3ff', '#6bb7e8'], tint: tint('#e6f7ff', '#6f98bd', '#2c4a70', '#0c1830'), badge: '#3d95d6', text: '#f2fbff', edge: '#0d4a7c', danger: '#2f7fc0', bolts: 0, plume: 30 },
+  burn: { name: 'INCINERATED', hot: '255,110,25', core: '255,235,150', fill: ['#ffb04a', '#c8380a'], tint: tint('#ffd9a8', '#b35a30', '#4e1c10', '#1a0805'), badge: '#dd5a12', edge: '#7a1c00', danger: '#b32a08', bolts: 0 },
+  smite: { name: 'SMITTEN', hot: '110,150,255', core: '235,242,255', fill: ['#c8d6ff', '#4a68d8'], tint: tint('#d4deff', '#6472a8', '#262c50', '#0a0c1c'), badge: '#4a68d8', text: '#f2f5ff', edge: '#14257a', danger: '#3348a8', bolts: 6, plume: 60 },
 };
+
+// A look's colours from one hue (0 to 360)
+function hue(h, more) {
+  const rgb = (l, sat = 1) => [0, 8, 4].map(n => { const k = (n + h / 30) % 12, m = sat * Math.min(l, 1 - l); return Math.round(255 * (l - m * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); }).join(',');
+  const c = (l, sat) => `rgb(${rgb(l, sat)})`, soft = more.deep ? [0.88, 0.5, 0.25, 0.09] : [0.95, 0.7, 0.53, 0.4];
+  return { hot: rgb(0.63), core: rgb(0.94), fill: [c(0.68, 0.9), c(0.38, 0.85)], tint: tint(...soft.map(l => c(l, 0.38))), badge: c(0.42, 0.8), text: c(0.97), edge: c(0.2, 0.9), bolts: 0, plume: 25, ...more };
+}
+// The other looks of each kind, after its own (THEMES). An odd number in all, so that neither the next move
+// of that kind nor the one after repeats a look (see lookOf)
+const MORE = {
+  check: [hue(205, { name: 'NO ESCAPE', sign: 'cage' }), hue(28, { name: 'CLOSING IN', sign: 'jaws' }), hue(10, { name: 'ON FIRE', sign: 'trail' }), hue(325, { name: 'PANIC', sign: 'pulse' }), hue(268, { name: 'SURROUNDED', sign: 'blades' }), hue(50, { name: 'FOUND YOU', sign: 'spot' })],
+  wins: [hue(12, { name: 'STOLEN', sign: 'dragon' }), hue(268, { name: 'TAKEN', sign: 'tiles' }), hue(188, { name: 'YOINK', sign: 'chevrons' }), hue(330, { name: 'COLLECTED', sign: 'orbit' })],
+  threat: [hue(222, { name: 'NOWHERE TO GO', sign: 'cage' }), hue(58, { name: 'SPOTTED', sign: 'spot' }), hue(345, { name: 'NERVOUS', sign: 'pulse' }), hue(168, { name: 'EN GARDE', sign: 'blades' })],
+  great: [hue(250, { name: 'CALCULATED', sign: 'glyph' }), hue(158, { name: 'PRECISE', sign: 'orbit' }), hue(45, { name: 'FLAWLESS', sign: 'wings' }), hue(345, { name: 'DOMINANT', sign: 'tiles' })],
+  fork: [hue(285, { name: 'SPLIT', sign: 'blades' }), hue(36, { name: 'TWO AT ONCE', sign: 'jaws' })],
+  promotion: [hue(205, { name: 'ASCENDED', sign: 'wings' }), hue(300, { name: 'REBORN', sign: 'glyph' })],
+  passant: [hue(335, { name: 'IN PASSING', sign: 'petals' }), hue(182, { name: 'GHOSTED', sign: 'chevrons' })],
+  brilliant: [hue(285, { name: 'GENIUS', sign: 'glyph', deep: true, first: THEMES.brilliant.first, plume: 90, camera: 'roll' }), hue(155, { name: 'MASTERPIECE', sign: 'dragon', deep: true, first: THEMES.brilliant.first, plume: 60, camera: 'slow' })],
+  bold: [hue(128, { name: 'UNHINGED', sign: 'dragon', deep: true, camera: 'roll' }), hue(350, { name: 'NO FEAR', sign: 'tiles', deep: true, plume: 90, camera: 'push' })],
+  clutch: [hue(45, { name: 'TIME STOPS', sign: 'glyph', deep: true, camera: 'slow' }), hue(215, { name: 'UNSHAKEN', sign: 'wings', deep: true, camera: 'push' })],
+  royal: [hue(222, { name: 'ROYAL TRAP', sign: 'cage', deep: true, camera: 'wide' }), hue(350, { name: 'REGICIDE', sign: 'blades', deep: true, camera: 'wide' })],
+  double: [hue(20, { name: 'CRUSHED', sign: 'jaws', deep: true, camera: 'wide' }), hue(6, { name: 'CROSSFIRE', sign: 'trail', deep: true, plume: 60, camera: 'wide' })],
+  under: [hue(184, { name: 'PLOT TWIST', sign: 'wings', deep: true, camera: 'roll' }), hue(88, { name: 'UNEXPECTED', sign: 'petals', deep: true, camera: 'slow' })],
+};
+export const LOOKS = Object.fromEntries(Object.entries(THEMES).map(([kind, own]) => [kind, [own, ...MORE[kind]]]));
+// turn: counts a side's moves in the game, so its looks go round in order
+export const lookOf = ({ kind, end, turn = 0 }) => (end ? ENDINGS[end] : LOOKS[kind]?.[turn % LOOKS[kind].length]) || {};

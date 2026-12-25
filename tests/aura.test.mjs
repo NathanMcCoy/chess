@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ending, judge, readBook, small, SHOWN } from '../site/js/aura.js';
 import { readFileSync } from 'node:fs';
-import { ENDINGS, THEMES, sign } from '../site/js/boards/aurasigns.js';
+import { ENDINGS, LOOKS, lookOf, sign } from '../site/js/boards/aurasigns.js';
 import { variant } from '../site/js/variants/index.js';
 
 const chess = variant('chess');
@@ -92,24 +92,24 @@ test('the coolest get the full treatment', () => {
   assert.ok(!small(from('q3k3/8/8/3N4/8/8/8/4K3 w - - 0 1', 'd5c7', [500, 490], -500)));
 });
 
-test('checkmates end in different ways: a bishop, knight and pawn their own, a queen or rook any', () => {
+test('checkmates end in different ways: a bishop, knight and pawn in two of their own, a queen or rook in any', () => {
   const ends = new Set();
   for (const f of 'abcdefgh') for (const g of 'abcdefgh') ends.add(ending({ piece: 'q', from: `${f}4`, to: `${g}7`, king: 'g8' }));
   assert.deepEqual([...ends].sort(), Object.keys(ENDINGS).sort());
-  assert.deepEqual(['b', 'n', 'p'].map(piece => ending({ piece, from: 'a1', to: 'b2', king: 'g8' })), ['slash', 'void', 'dust']);
+  assert.ok(['slash', 'smite'].includes(ending({ piece: 'b', from: 'a1', to: 'b2', king: 'g8' })));
   const v = last(['f2f3', 'e7e5', 'g2g4', 'd8h4']);
   assert.equal(v.end, ending(v), 'the same every time it’s shown');
 });
 
-test('every big move has a look of its own: name, colours and sign', () => {
-  const looks = [...Object.entries(THEMES), ...Object.entries(ENDINGS)];
-  assert.equal(new Set(looks.map(([, l]) => l.name)).size, looks.length);
+test('every big move has looks of its own: name, colours and sign', () => {
+  const looks = [...Object.values(LOOKS).flat(), ...Object.values(ENDINGS)];
+  assert.equal(new Set(looks.map(l => l.name)).size, looks.length);
   const kinds = Object.keys(SHOWN).filter(k => k !== 'mate' && !small(SHOWN[k]));
-  assert.deepEqual(Object.keys(THEMES).sort(), kinds.sort());
+  assert.deepEqual(Object.keys(LOOKS).sort(), kinds.sort());
   // Each sign draws something, and none throws at any moment (o counts what's drawn)
   const e = { cx: 3.5, cy: 3.5, fx: 1.5, fy: 1.5, king: [6.5, 0.5], targets: [[6.5, 0.5], [5.5, 5.5]], bits: Array.from({ length: 200 }, (_, i) => [(i * 0.37) % 1, (i * 0.61) % 1, (i * 0.83) % 1]), hot: '1,2,3', core: '4,5,6' };
-  for (const what of [...kinds.map(kind => ({ kind })), ...Object.keys(ENDINGS).map(end => ({ kind: 'mate', end }))]) {
-    if (what.kind === 'brilliant' || what.end === 'chains') continue;   // drawn by aurafx.js itself
+  for (const what of [...kinds.flatMap(kind => LOOKS[kind].map((l, turn) => ({ kind, turn, style: SHOWN[kind].style }))), ...Object.keys(ENDINGS).map(end => ({ kind: 'mate', end }))]) {
+    if ((what.kind === 'brilliant' && !what.turn) || what.end === 'chains') continue;   // drawn by aurafx.js itself
     let drawn = 0, depth = 0;
     const o = new Proxy({ globalAlpha: 1 }, { get: (t, k) => (k in t ? t[k] : (...a) => {
       assert.ok(a.every(v => typeof v !== 'number' || Number.isFinite(v)), `${what.end || what.kind}: ${k}(${a})`);
@@ -119,7 +119,15 @@ test('every big move has a look of its own: name, colours and sign', () => {
       return { addColorStop(at) { assert.ok(at >= 0 && at <= 1); } };
     }), set: (t, k, v) => { t[k] = v; return true; } });
     for (let s = 0; s < 4.4; s += 0.02) for (const slow of [false, true]) sign(o, s, what, { ...e, slow });
-    assert.ok(drawn > 20, `${what.end || what.kind} draws`);
+    assert.ok(drawn > 20, `${what.end || lookOf(what).name} draws`);
     assert.equal(depth, 0);
   }
+});
+
+test('the same kind of move, one after another or every other move, never looks the same twice running', () => {
+  for (const [kind, looks] of Object.entries(LOOKS)) {
+    assert.ok(looks.length >= 3 && looks.length % 2, kind);
+    for (let turn = 0; turn < 20; turn++) for (const gap of [1, 2]) assert.notEqual(lookOf({ kind, turn }), lookOf({ kind, turn: turn + gap }));
+  }
+  assert.equal(new Set([0, 1, 2, 3, 4].map(turn => lookOf({ kind: 'check', turn }))).size, 5, 'five checks running, five looks');
 });

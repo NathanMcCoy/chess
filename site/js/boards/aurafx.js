@@ -3,19 +3,19 @@
 //   blue   the move flashes, the camera leans in a little
 //   gold   a sacrifice: a flash, its square lit (teal if brilliant), then it catches fire, the board
 //          goes dark around it, and it pulses as the camera swings
-//   mate   the piece flips through the air to its square; then one of five endings: chains snap onto the
+//   mate   the piece flips through the air to its square; then one of eight endings: chains snap onto the
 //          king one by one, he cracks, and shatters; or those in aurasigns.js
-// Within those, every kind of move has its own colours, name and sign (aurasigns.js).
+// Within those, every kind of move has several looks (colours, name, sign: aurasigns.js), taken in turn.
 // All but the small ones spill off the board: the page goes dark and shakes, sparks and rings cross it,
 // and the aura earned is counted up. Whole-board flashes stay at three a second at most (the usual
 // safety limit for photosensitive epilepsy), and a device set to reduce motion gets the light only.
 //
 //   <div class="aura-stage"> (clips)  >  <div class="aura-cam"> (the camera)  >  the board
 //
-// play(what, { orientation, camera }) shows one, and resolves when it's over; stop() ends it at once.
+// play(what, { orientation, camera, rate }) shows one (rate: how fast, to land on a song's beat), and resolves when it's over; stop() ends it at once.
 // The board underneath is never changed, so a move can arrive meanwhile. While the camera has moved,
 // squares aren't where they look: a press on the board then just ends the animation.
-import { sign, THEMES, ENDINGS } from './aurasigns.js';
+import { lookOf, sign } from './aurasigns.js';
 
 const PIECE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 // ms: how long; hot, core: the light's colours; fill: the square's (first: before a gold one ignites)
@@ -91,12 +91,12 @@ export function auraFx(stage) {
     stage.addEventListener(type, e => { if (swallow) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); } }, { capture: true, passive: false });
   }
 
-  function play(what, { orientation = 'w', camera = true } = {}) {
+  function play(what, { orientation = 'w', camera = true, rate = 1 } = {}) {
     stop();
     const size = cam.clientWidth;
     if (!size || document.hidden) return Promise.resolve();
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const look = { ...LOOK[what.style], ...(what.end ? ENDINGS[what.end] : THEMES[what.kind]) }, { small = false } = look;
+    const look = { ...LOOK[what.style], ...lookOf(what) }, { small = false } = look;
     if (calm || small) camera = false;
     const mate = what.style === 'mate' && !calm, gold = what.style === 'gold';
     // A square's column and row on screen, 0 to 7
@@ -133,7 +133,7 @@ export function auraFx(stage) {
 
     const ms = small ? look.ms : calm ? CALM_MS : look.ms, moves = [];
     const t = s => clamp((s * 1000) / ms, 0, 1);   // seconds to a keyframe's offset
-    const run = (el, frames) => moves.push(el.animate(frames, { duration: ms, fill: 'both' }));
+    const run = (el, frames) => moves.push(el.animate(frames, { duration: ms / rate, fill: 'both' }));
     const outAt = 1 - (small ? 280 : 380) / ms;
     const [fromCol, fromRow] = at(what.from);
     run(layer, [{ opacity: 0 }, { opacity: 1, offset: t(0.1) }, { opacity: 1, offset: outAt }, { opacity: 0 }]);
@@ -206,9 +206,16 @@ export function auraFx(stage) {
           ...jolt(mx, my, z, 10, LAND, 5), { ...pose(mx, my, z * 1.04, -9), offset: t(CHAINS[0]) }, { ...pose(mx, my, z * 1.08, 9), offset: t(CRACK), easing: 'ease-in' },
           { ...pose((mx + kx) / 2, (my + ky) / 2, z * 1.25, 2), offset: t(SHATTER - 0.02) }, ...jolt(mx, my, z * 1.1, 9, SHATTER + 0.03, 7), { ...pose(mx, my, z, 5), offset: outAt, easing: back }, home]);
       } else {
-        // Leaning in, on whatever it threatens too, one way or the other
+        // Leaning in, on whatever it threatens too; or straight at it, then drawing back; or following the
+        // move along; or a slow swing: by turns, so a run of checks isn't one shot over and over
         const both = marked.length > 0, z = both ? Math.min(wz, 1.7) : 1.6, [x, y] = both ? [wx, wy] : [cx, cy], lean = (col + row) % 2 ? 1 : -1;
-        run(cam, [{ ...home, easing: push }, ...jolt(x, y, z, 7 * lean, 0.2, 1.8), { ...pose(x, y, z * 1.06, -3 * lean), offset: outAt, easing: back }, home]);
+        const [ax, ay] = both ? at(marked[0].square).map(v => v + 0.5) : [cx, cy], out = { ...home };
+        run(cam, [
+          [{ ...home, easing: push }, ...jolt(x, y, z, 7 * lean, 0.2, 1.8), { ...pose(x, y, z * 1.06, -3 * lean), offset: outAt, easing: back }, out],
+          [{ ...home, easing: push }, ...jolt(ax, ay, 2.3, -5 * lean, 0.16, 2.6), { ...pose(ax, ay, 2.2, 2), offset: t(0.6), easing: 'ease-in-out' }, { ...pose(x, y, z, 5 * lean), offset: outAt, easing: back }, out],
+          [{ ...home, easing: push }, { ...pose(fromCol + 0.5, fromRow + 0.5, 1.7, 0), offset: t(0.12), easing: 'ease-in' }, ...jolt(cx, cy, 1.9, 6 * lean, 0.32, 2.4), { ...pose(ax, ay, 1.9, -6 * lean), offset: outAt, easing: back }, out],
+          [{ ...home, easing: push }, { ...pose(x, y, z * 0.95, -11 * lean), offset: t(0.25), easing: 'linear' }, { ...pose(x, y, z * 1.15, 10 * lean), offset: outAt, easing: back }, out],
+        ][(what.turn || 0) % 4]);
       }
     }
 
@@ -231,7 +238,7 @@ export function auraFx(stage) {
       run(stage.closest('main') || stage, [...shake, { transform: 'none' }]);
       const box = stage.getBoundingClientRect(), slam = blows.at(-1)[0] - (gold ? 0.7 : 0);
       earned.className = `aura-earned ${what.style}`;
-      earned.dataset.name = look.name || '';
+      earned.dataset.name = `${look.name || ''}${what.streak > 1 ? ` ×${what.streak}` : ''}`;
       earned.style.color = look.text || '';
       earned.style.webkitTextStrokeColor = look.edge || '';
       earned.style.textShadow = look.edge ? `0 0 0.15em rgb(${look.hot}), 0 0 0.5em rgb(${look.hot}), 0 0.06em 0 ${look.edge}` : '';
@@ -245,7 +252,7 @@ export function auraFx(stage) {
         { opacity: 1, transform: `${put}scale(1)`, offset: t(slam + 0.24) }, { opacity: 1, transform: `${put}scale(1.12)`, offset: outAt }, { opacity: 0, transform: `${put}scale(1.6)` }]);
       earned.dataset.from = String(slam);
     }
-    const total = AURA[what.kind] || 1000, slammed = Number(earned.dataset.from) || 0;
+    const total = (AURA[what.kind] || 1000) * (what.streak || 1), slammed = Number(earned.dataset.from) || 0;
     let every = slow ? 4 : 1;   // when slow, one spark in four
     const thrown = loud ? blows.map(([when, many]) => ({ when, from: null, bits: Array.from({ length: many }, () => { const a = Math.random() * 6.283, v = 250 + Math.random() ** 2 * 2100; return [Math.cos(a) * v, Math.sin(a) * v - 120, 1 + Math.random() * 2.6, 0.5 + Math.random() * 1.3]; }) })) : [];
     function drawPage(s) {
@@ -297,7 +304,7 @@ export function auraFx(stage) {
     const [kx, ky] = lit.length ? [lit[0][0] + 0.5, lit[0][1] + 0.5] : [0, 0];
     const cracks = [[0, -0.36, 0.02, 0.36], [0.02, -0.05, 0.3, 0.12], [-0.03, 0.02, -0.28, -0.08]].map(([x1, y1, x2, y2]) =>
       Array.from({ length: 8 }, (_, i) => { const p = i / 7, j = i % 7 ? (Math.random() - 0.5) * 0.13 : 0; return [kx + x1 + (x2 - x1) * p + (Math.abs(y2 - y1) > 0.4 ? j : 0), ky + y1 + (y2 - y1) * p + (Math.abs(y2 - y1) > 0.4 ? 0 : j)]; }));
-    const shards = Array.from({ length: mate && !['void', 'dust'].includes(what.end) ? 26 : 0 }, () => {
+    const shards = Array.from({ length: mate && !['void', 'dust', 'burn'].includes(what.end) ? 26 : 0 }, () => {
       const a = Math.random() * Math.PI * 2, v = 2 + Math.random() * 5;
       return { x: kx + (Math.random() - 0.5) * 0.5, y: ky + (Math.random() - 0.5) * 0.6, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, spin: (Math.random() - 0.5) * 16, corners: Array.from({ length: 3 + (Math.random() * 2 | 0) }, (_, i) => [i * 1.7, 0.05 + Math.random() * 0.11]) };
     });
@@ -306,7 +313,7 @@ export function auraFx(stage) {
     // For the sign (aurasigns.js)
     const signs = { cx, cy, fx: fromCol + 0.5, fy: fromRow + 0.5, king: at(what.king).map(v => v + 0.5), targets: lit.map(([c, r]) => [c + 0.5, r + 0.5]),
       bits: Array.from({ length: 200 }, () => [Math.random(), Math.random(), Math.random()]), hot: look.hot, core: look.core };
-    const chained = mate && what.end === 'chains', cracked = chained || (mate && what.end === 'beam');
+    const chained = mate && what.end === 'chains', cracked = chained || (mate && ['beam', 'smite'].includes(what.end));
     const began = performance.now();
     let frames = 0;
 
@@ -381,9 +388,9 @@ export function auraFx(stage) {
 
     function draw() {
       if (!now) return;
-      const s = (performance.now() - began) / 1000;
+      const s = ((performance.now() - began) / 1000) * rate;
       frames++;
-      if (!slow && !small && s > 0.35 && frames / s < 24) {
+      if (!slow && !small && s > 0.35 && (frames / s) * rate < 24) {
         slow = true;
         every = 4;
         px = Math.min(px, 900);
@@ -505,7 +512,7 @@ export function auraFx(stage) {
     }
 
     return new Promise(done => {
-      now = { done, moves, camera, frame: 0, timer: setTimeout(stop, ms) };
+      now = { done, moves, camera, frame: 0, timer: setTimeout(stop, ms / rate) };
       draw();
     });
   }

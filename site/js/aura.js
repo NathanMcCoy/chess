@@ -39,11 +39,13 @@ export const SHOWN = {
   book: { style: 'book', badge: '' },
   best: { style: 'best', badge: '★' },
 };
-// How a checkmated king goes: a bishop's, knight's or pawn's own way; a queen or rook (most mates) any of
-// them, by the squares, so everyone watching sees the same one and so does a replay
-const ENDS = ['chains', 'beam', 'slash', 'void', 'dust'];
-export const ending = ({ piece, from, to, king }) => ({ b: 'slash', n: 'void', p: 'dust' })[piece]
-  || ENDS[[...from + to + king].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % ENDS.length];
+// How a checkmated king goes: a bishop, knight or pawn has two ways of its own; a queen or rook (most
+// mates) any of the eight. Picked by the squares, so everyone watching sees the same one, as does a replay
+const ENDS = ['chains', 'beam', 'slash', 'void', 'dust', 'ice', 'burn', 'smite'];
+export const ending = ({ piece, from, to, king }) => {
+  const ways = { b: ['slash', 'smite'], n: ['void', 'ice'], p: ['dust', 'burn'] }[piece] || ENDS;
+  return ways[(([...from + to + king].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) * 2654435761) >>> 0) % 997 % ways.length];
+};
 export const small = what => what.style === 'book' || what.style === 'best';
 
 // The opening book (data/book.json, from Lichess's openings list, CC0): the positions known openings
