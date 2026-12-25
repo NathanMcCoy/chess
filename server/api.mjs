@@ -1,7 +1,7 @@
 // The /api/ routes: every game, between people or against Stockfish (games.mjs). There are no
 // accounts: each player sends the display name they chose, and a seat key (in the body, or the
 // X-Seat header for GETs) says which side of a game is theirs.
-//   POST /api/games    { variant, against: 'person' | 'bot' | 'local', color, times, level, evalBar, name }
+//   POST /api/games    { variant, against: 'person' | 'bot' | 'local', color, times, level, evalBar, aura, name }
 //                                                             -> 201 { id, seat, color }  (times: null for no clock;
 //                                                                level, evalBar: against the bot; local: two
 //                                                                players on one device)
@@ -10,7 +10,7 @@
 //   POST /api/games/ID/join { seat, name, proof }             -> { seat, color }
 //   POST /api/games/ID/move { seat, move }, and /resign, /draw (offer or accept), /decline, /abort,
 //        /undo (against Stockfish: take back your last move) { seat }
-//   POST /api/games/ID/rematch { seat, variant, color, times, name } -> 201 { id, seat, color, variant }: a new
+//   POST /api/games/ID/rematch { seat, variant, color, times, aura, name } -> 201 { id, seat, color, variant }: a new
 //        game for the other player of finished game ID; they join it with /join { proof } (their seat
 //        key in ID), or decline with /refuse { proof }
 //   POST /api/mine     { seats: { id: seat } }                -> { games }: yours still going (to resume)
@@ -168,7 +168,7 @@ export function makeApi({ db, now = () => Date.now(), startFrom = false }) {
           const body = await readJson(req);
           return reply(res, 201, games.create({
             variant: body.variant, against: body.against, color: body.color, times: body.times ?? null,
-            level: body.level, evalBar: body.evalBar === true, name: body.name, start: body.start ?? null,
+            level: body.level, evalBar: body.evalBar === true, aura: body.aura === true, name: body.name, start: body.start ?? null,
           }));
         }
         if (id && !action && req.method === 'GET') return reply(res, 200, games.get(id, req.headers['x-seat']));
@@ -179,7 +179,7 @@ export function makeApi({ db, now = () => Date.now(), startFrom = false }) {
           const act = { join: () => games.join(id, body.seat, body.name, body.proof), move: () => games.move(id, body.seat, body.move),
             undo: () => games.undo(id, body.seat), resign: () => games.resign(id, body.seat), draw: () => games.offerDraw(id, body.seat),
             decline: () => games.declineDraw(id, body.seat), abort: () => games.abort(id, body.seat),
-            rematch: () => games.rematch(id, body.seat, { variant: body.variant, color: body.color, times: body.times ?? null, name: body.name }),
+            rematch: () => games.rematch(id, body.seat, { variant: body.variant, color: body.color, times: body.times ?? null, aura: body.aura === true, name: body.name }),
             refuse: () => games.refuse(id, body.proof) }[action];
           return reply(res, action === 'rematch' ? 201 : 200, act());
         }

@@ -1,19 +1,22 @@
-// The animations of aura chess, over the square board, after a video the site's owner likes:
+// Aura effects: the animations of great moves, over the square board, after a video the site's owner likes:
 //   book, best   small ones: a glint on the square, nothing else moves
 //   blue   the move flashes, the camera leans in a little
 //   gold   a sacrifice: a flash, its square lit (teal if brilliant), then it catches fire, the board
 //          goes dark around it, and it pulses as the camera swings
-//   mate   the piece flips through the air to its square; chains snap onto the king one by one; he
-//          cracks, and shatters
-// All but the small ones spill off the board: the page goes dark and shakes, sparks and rings cross it, and the
-// aura earned is counted up. The page warns of the flashing
-// first (app.js) and offers calm effects instead; flashes stay at three a second at most.
+//   mate   the piece flips through the air to its square; then one of five endings: chains snap onto the
+//          king one by one, he cracks, and shatters; or those in aurasigns.js
+// Within those, every kind of move has its own colours, name and sign (aurasigns.js).
+// All but the small ones spill off the board: the page goes dark and shakes, sparks and rings cross it,
+// and the aura earned is counted up. Whole-board flashes stay at three a second at most (the usual
+// safety limit for photosensitive epilepsy), and a device set to reduce motion gets the light only.
 //
 //   <div class="aura-stage"> (clips)  >  <div class="aura-cam"> (the camera)  >  the board
 //
 // play(what, { orientation, camera }) shows one, and resolves when it's over; stop() ends it at once.
 // The board underneath is never changed, so a move can arrive meanwhile. While the camera has moved,
 // squares aren't where they look: a press on the board then just ends the animation.
+import { sign, THEMES, ENDINGS } from './aurasigns.js';
+
 const PIECE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 // ms: how long; hot, core: the light's colours; fill: the square's (first: before a gold one ignites)
 const LOOK = {
@@ -23,7 +26,6 @@ const LOOK = {
   best: { ms: 800, hot: '140,225,90', core: '235,255,215', fill: ['#8fd14f', '#5fa32c'], sparks: 16, plume: 0, bolts: 0, small: true },
   book: { ms: 750, hot: '214,170,115', core: '255,240,215', fill: ['#c79a66', '#9a6f42'], sparks: 0, plume: 0, bolts: 0, small: true },
 };
-const FIRST = { brilliant: ['60,235,205', '#2fe0c4', '#17b59c'], bold: ['255,200,90', '#ffc24a', '#e39a1c'] };
 const AURA = { mate: 80000, brilliant: 8000, bold: 5000, clutch: 6000, royal: 9000, double: 7000, under: 10000, great: 2000, fork: 1500, promotion: 1200, passant: 1000, wins: 1000, threat: 800, check: 700 };
 const CALM_MS = 1500;                          // with reduced motion: the light only
 const IGNITE = 0.45;                           // gold: when the square catches fire (seconds)
@@ -89,12 +91,12 @@ export function auraFx(stage) {
     stage.addEventListener(type, e => { if (swallow) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); } }, { capture: true, passive: false });
   }
 
-  function play(what, { orientation = 'w', camera = true, calm: asked = false } = {}) {
+  function play(what, { orientation = 'w', camera = true } = {}) {
     stop();
     const size = cam.clientWidth;
     if (!size || document.hidden) return Promise.resolve();
-    const calm = asked || matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const look = LOOK[what.style], { small = false } = look;
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const look = { ...LOOK[what.style], ...(what.end ? ENDINGS[what.end] : THEMES[what.kind]) }, { small = false } = look;
     if (calm || small) camera = false;
     const mate = what.style === 'mate' && !calm, gold = what.style === 'gold';
     // A square's column and row on screen, 0 to 7
@@ -104,9 +106,11 @@ export function auraFx(stage) {
 
     stage.classList.add('on');
     stage.dataset.aura = what.kind;
+    stage.dataset.end = what.end || '';
     layer.className = `aura-layer ${what.style}`;
     tint.className = `aura-tint ${what.style}`;
-    badge.classList.toggle('teal', what.kind === 'brilliant');
+    badge.style.backgroundColor = look.badge || '';
+    tint.style.background = look.tint || '';
     layer.hidden = false;
     tint.hidden = small;
     tint.style.setProperty('--x', `${cx * 12.5}%`);
@@ -150,7 +154,19 @@ export function auraFx(stage) {
         { transform: fly(1, -360, 1.15), offset: t(LAND) }, { transform: fly(1, -360, 1.05), offset: t(LAND + 0.15) }, { transform: fly(1, -360, 1.1), offset: outAt }, { transform: fly(1, -360, 1) },
       ]);
       const king = pieces.querySelector('.target');
-      run(king, [{ opacity: 1 }, { opacity: 1, offset: t(SHATTER) }, { opacity: 0, offset: t(SHATTER + 0.02) }, { opacity: 0, offset: outAt }, { opacity: 1 }]);
+      const goes = (el, from, to, start, end) => run(el, [{ opacity: 1, transform: from }, { opacity: 1, transform: from, offset: t(start), easing: 'ease-in' }, { opacity: 1, transform: to, offset: t(end) },
+        { opacity: 0, transform: to, offset: t(end + 0.02) }, { opacity: 0, transform: from, offset: outAt }, { opacity: 1, transform: from }]);
+      if (what.end === 'slash') {
+        // Cut from corner to corner, the halves sliding apart
+        const half = king.cloneNode();
+        king.after(half);
+        king.style.clipPath = 'polygon(0 0, 100% 0, 0 100%)';
+        half.style.clipPath = 'polygon(100% 0, 100% 100%, 0 100%)';
+        goes(king, 'none', 'translate(-20%, -20%) rotate(-13deg)', CRACK + 0.05, SHATTER);
+        goes(half, 'none', 'translate(20%, 20%) rotate(13deg)', CRACK + 0.05, SHATTER);
+      } else if (what.end === 'void') goes(king, 'rotate(0deg) scale(1)', 'rotate(760deg) scale(0)', CHAINS[1], SHATTER - 0.15);
+      else if (what.end === 'dust') goes(king, 'rotate(0deg)', 'translate(30%, 22%) rotate(90deg)', CRACK - 0.2, SHATTER - 0.05);
+      else goes(king, 'none', 'none', CRACK, SHATTER);
     } else if (!calm) {
       const beat = gold ? [[IGNITE + 0.3, 1.5], [IGNITE + 1, 1.45]] : [];
       run(hero, [{ transform: 'scale(1)' }, { transform: `scale(${small ? 1.12 : 1.3})`, offset: t(0.1) }, { transform: 'scale(1.05)', offset: t(0.25) },
@@ -163,7 +179,22 @@ export function auraFx(stage) {
       const home = { transform: 'translate(0%, 0%) rotate(0deg) scale(1)' };
       const jolt = (x, y, z, tilt, when, size) => [[size, -size], [-size, size * 0.6], [size * 0.4, size * 0.3]].map(([dx, dy], i) => ({ ...pose(x, y, z, tilt, dx, dy), offset: t(when + i * 0.04) }));
       const back = 'cubic-bezier(.6,0,.3,1)', push = 'cubic-bezier(.2,.9,.25,1)';
-      if (gold) {
+      // Everything the move is about, in view together: the middle of it, and how close that lets the camera
+      const seen = [[cx, cy], ...marked.map(m => at(m.square)).concat(what.kind === 'double' ? [at(what.king)] : []).map(([c, r]) => [c + 0.5, r + 0.5])];
+      const span = i => [Math.min(...seen.map(p => p[i])), Math.max(...seen.map(p => p[i]))], [x0, x1] = span(0), [y0, y1] = span(1);
+      const wx = (x0 + x1) / 2, wy = (y0 + y1) / 2, wz = clamp(8 / (Math.max(x1 - x0, y1 - y0) + 2.5), 1.12, 2.4);
+      if (gold && look.camera === 'wide') {
+        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.5, 4, 0.12, 2.5), { ...pose(cx, cy, 1.6, 3), offset: t(IGNITE), easing: push },
+          ...jolt(wx, wy, wz, -6, IGNITE + 0.3, 5), { ...pose(wx, wy, wz * 1.05, 2), offset: t(IGNITE + 0.95) }, ...jolt(wx, wy, wz * 1.1, 6, IGNITE + 1, 5), { ...pose(wx, wy, wz * 1.05, 9), offset: outAt, easing: back }, home]);
+      } else if (gold && look.camera === 'slow') {
+        // Holding its breath, then the jolt as the ice breaks
+        run(cam, [{ ...home, easing: 'ease-out' }, { ...pose(cx, cy, 1.5, 0), offset: t(0.3), easing: 'linear' }, { ...pose(cx, cy, 2.3, -5), offset: t(IGNITE + 0.98) },
+          ...jolt(cx, cy, 1.6, 4, IGNITE + 1, 7), { ...pose(cx, cy, 1.5, 2), offset: outAt, easing: back }, home]);
+      } else if (gold && look.camera === 'roll') {
+        // Right round, once
+        run(cam, [{ ...home, easing: push }, { ...pose(cx, cy, 1.6, 0), offset: t(IGNITE), easing: 'ease-in-out' }, { ...pose(cx, cy, 2.4, 200), offset: t(IGNITE + 0.95), easing: 'ease-out' },
+          { ...pose(cx, cy, 2.1, 345), offset: outAt, easing: back }, { transform: 'translate(0%, 0%) rotate(360deg) scale(1)' }]);
+      } else if (gold) {
         run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.7, 4, 0.12, 2.5), { ...pose(cx, cy, 1.75, 3), offset: t(IGNITE), easing: push },
           ...jolt(cx, cy, 2.7, 11, IGNITE + 0.3, 5), { ...pose(cx, cy, 2.6, 3), offset: t(IGNITE + 0.95) }, ...jolt(cx, cy, 2.95, -9, IGNITE + 1, 4), { ...pose(cx, cy, 2.8, -13), offset: outAt, easing: back }, home]);
       } else if (mate) {
@@ -175,7 +206,9 @@ export function auraFx(stage) {
           ...jolt(mx, my, z, 10, LAND, 5), { ...pose(mx, my, z * 1.04, -9), offset: t(CHAINS[0]) }, { ...pose(mx, my, z * 1.08, 9), offset: t(CRACK), easing: 'ease-in' },
           { ...pose((mx + kx) / 2, (my + ky) / 2, z * 1.25, 2), offset: t(SHATTER - 0.02) }, ...jolt(mx, my, z * 1.1, 9, SHATTER + 0.03, 7), { ...pose(mx, my, z, 5), offset: outAt, easing: back }, home]);
       } else {
-        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.6, -7, 0.2, 1.8), { ...pose(cx, cy, 1.7, 3), offset: outAt, easing: back }, home]);
+        // Leaning in, on whatever it threatens too, one way or the other
+        const both = marked.length > 0, z = both ? Math.min(wz, 1.7) : 1.6, [x, y] = both ? [wx, wy] : [cx, cy], lean = (col + row) % 2 ? 1 : -1;
+        run(cam, [{ ...home, easing: push }, ...jolt(x, y, z, 7 * lean, 0.2, 1.8), { ...pose(x, y, z * 1.06, -3 * lean), offset: outAt, easing: back }, home]);
       }
     }
 
@@ -198,9 +231,15 @@ export function auraFx(stage) {
       run(stage.closest('main') || stage, [...shake, { transform: 'none' }]);
       const box = stage.getBoundingClientRect(), slam = blows.at(-1)[0] - (gold ? 0.7 : 0);
       earned.className = `aura-earned ${what.style}`;
+      earned.dataset.name = look.name || '';
+      earned.style.color = look.text || '';
+      earned.style.webkitTextStrokeColor = look.edge || '';
+      earned.style.textShadow = look.edge ? `0 0 0.15em rgb(${look.hot}), 0 0 0.5em rgb(${look.hot}), 0 0.06em 0 ${look.edge}` : '';
+      const aside = what.style !== 'mate' && (marked.length || look.camera === 'wide' || look.camera === 'roll') ? 0.13 : 0;   // clear of what the move is about
       earned.style.left = `${box.left + box.width / 2}px`;
-      earned.style.top = `${box.top + box.height * (row > 4 !== (what.style === 'mate') ? 0.17 : 0.83)}px`;
-      earned.style.fontSize = `${Math.min(box.width / 8.6, 76)}px`;
+      const font = Math.min(box.width / 8.6, 76), high = font * 1.1;   // high: half its height, tilt and all
+      earned.style.top = `${clamp(box.top + box.height * (row > 4 !== (what.style === 'mate') ? 0.17 - aside : 0.83 + aside), high, Math.max(high, innerHeight - high))}px`;
+      earned.style.fontSize = `${font}px`;
       const put = 'translate(-50%,-50%) rotate(-5deg) ';
       run(earned, [{ opacity: 0, transform: `${put}scale(5)` }, { opacity: 0, transform: `${put}scale(5)`, offset: t(slam) }, { opacity: 1, transform: `${put}scale(0.9)`, offset: t(slam + 0.14) },
         { opacity: 1, transform: `${put}scale(1)`, offset: t(slam + 0.24) }, { opacity: 1, transform: `${put}scale(1.12)`, offset: outAt }, { opacity: 0, transform: `${put}scale(1.6)` }]);
@@ -258,12 +297,16 @@ export function auraFx(stage) {
     const [kx, ky] = lit.length ? [lit[0][0] + 0.5, lit[0][1] + 0.5] : [0, 0];
     const cracks = [[0, -0.36, 0.02, 0.36], [0.02, -0.05, 0.3, 0.12], [-0.03, 0.02, -0.28, -0.08]].map(([x1, y1, x2, y2]) =>
       Array.from({ length: 8 }, (_, i) => { const p = i / 7, j = i % 7 ? (Math.random() - 0.5) * 0.13 : 0; return [kx + x1 + (x2 - x1) * p + (Math.abs(y2 - y1) > 0.4 ? j : 0), ky + y1 + (y2 - y1) * p + (Math.abs(y2 - y1) > 0.4 ? 0 : j)]; }));
-    const shards = Array.from({ length: mate ? 26 : 0 }, () => {
+    const shards = Array.from({ length: mate && !['void', 'dust'].includes(what.end) ? 26 : 0 }, () => {
       const a = Math.random() * Math.PI * 2, v = 2 + Math.random() * 5;
       return { x: kx + (Math.random() - 0.5) * 0.5, y: ky + (Math.random() - 0.5) * 0.6, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, spin: (Math.random() - 0.5) * 16, corners: Array.from({ length: 3 + (Math.random() * 2 | 0) }, (_, i) => [i * 1.7, 0.05 + Math.random() * 0.11]) };
     });
     const flashes = calm || small ? [] : mate ? [[LAND, 0.8], [SHATTER, 1], [SHATTER + 0.24, 0.6]] : gold ? [[0.06, 0.5], [IGNITE + 0.3, 0.75], [IGNITE + 1, 0.5]] : [[0.06, 0.3]];
     const rings = mate ? [[LAND, 2.6], [LAND + 0.12, 1.8]] : gold ? [[0.1, 1.6], [IGNITE + 0.3, 2.4], [IGNITE + 1, 1.8]] : small ? [[0.05, 0.7]] : [[0.05, 2.6], [0.2, 1.8]];
+    // For the sign (aurasigns.js)
+    const signs = { cx, cy, fx: fromCol + 0.5, fy: fromRow + 0.5, king: at(what.king).map(v => v + 0.5), targets: lit.map(([c, r]) => [c + 0.5, r + 0.5]),
+      bits: Array.from({ length: 200 }, () => [Math.random(), Math.random(), Math.random()]), hot: look.hot, core: look.core };
+    const chained = mate && what.end === 'chains', cracked = chained || (mate && what.end === 'beam');
     const began = performance.now();
     let frames = 0;
 
@@ -291,8 +334,9 @@ export function auraFx(stage) {
     function drawOver(s, k) {
       o.setTransform(k, 0, 0, k, PAD * k, PAD * k);
       o.clearRect(-PAD, -PAD, wide, wide);
-      if (mate && s < SHATTER) {
-        CORNERS.forEach(([dx, dy], i) => {
+      if (!calm && !small && what.end !== 'void') sign(o, s, what, { ...signs, slow });
+      if (cracked && s < SHATTER) {
+        if (chained) CORNERS.forEach(([dx, dy], i) => {
           if (crosses(dx, dy)) return;
           const p = ease((s - CHAINS[i]) / 0.16);
           if (p > 0) chain(kx + dx * 4, ky + dy * 4, kx + dx * 0.27, ky + dy * 0.27, p);
@@ -349,7 +393,7 @@ export function auraFx(stage) {
       g.setTransform(k, 0, 0, k, PAD * k, PAD * k);
       g.clearRect(-PAD, -PAD, wide, wide);
       // How far a gold square has caught fire
-      const fire = gold && !calm ? clamp((s - IGNITE) / 0.25, 0, 1) : 1, first = FIRST[what.kind];
+      const fire = gold && !calm ? clamp((s - IGNITE) / 0.25, 0, 1) : 1, first = look.first;
       const hot = first && fire < 0.5 ? first[0] : look.hot;
       // Threatened pieces' squares; a mated king's whole neighbourhood
       const pulse = 0.55 + 0.2 * Math.sin(s * 11);
@@ -359,7 +403,7 @@ export function auraFx(stage) {
         for (let x = c - reach; x <= c + reach; x++) for (let y = r - reach; y <= r + reach; y++) {
           if (x < 0 || y < 0 || x > 7 || y > 7) continue;
           const his = x === c && y === r;
-          g.fillStyle = his && reach ? '#e3202e' : `rgba(255,30,40,${his ? pulse + 0.2 : 0.4})`;   // his own is solid: the board's king is under it
+          g.fillStyle = his && reach ? look.danger || '#e3202e' : `rgba(${reach && look.danger ? look.hot : '255,30,40'},${his ? pulse + 0.2 : 0.4})`;   // his own is solid: the board's king is under it
           g.fillRect(x, y, 1, 1);
         }
       }
@@ -454,6 +498,7 @@ export function auraFx(stage) {
         g.beginPath(); g.arc(p.x + p.vx * drag, p.y + p.vy * drag - 0.25 * age * age, p.size, 0, 7); g.fill();
       }
       g.globalCompositeOperation = 'source-over';
+      if (!calm && what.end === 'void') sign(g, s, what, { ...signs, slow });   // behind the king, who falls into it
       drawOver(s, k);
       drawPage(s);
       now.frame = requestAnimationFrame(draw);

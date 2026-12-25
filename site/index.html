@@ -109,6 +109,9 @@
       <div id="ng-eval-row" hidden>
         <label class="switch"><input type="checkbox" id="ng-eval"><span>Show the evaluation bar while playing</span></label>
       </div>
+      <div id="ng-aura-row">
+        <label class="switch"><input type="checkbox" id="ng-aura"><span>Aura effects: great moves, sacrifices and checkmates are animated</span></label>
+      </div>
       <p id="ng-error" class="acc-error" role="alert"></p>
       <button type="submit" id="ng-start" class="primary big">Start</button>
     </form>
@@ -153,7 +156,7 @@
       <div class="player" id="top-player"><span class="name"></span><span class="taken"></span><span class="clock" hidden></span></div>
       <div class="board-box">
         <div id="evalbar" class="evalbar" hidden aria-label="Evaluation"><div class="fill"></div><span class="score"></span></div>
-        <!-- The stage and camera are for aura chess's animations (js/boards/aurafx.js) -->
+        <!-- The stage and camera are for aura effects (js/boards/aurafx.js) -->
         <div id="aura-stage" class="aura-stage"><div class="aura-cam"><div id="board" class="board"></div></div></div>
         <div id="hexboard" hidden></div>
         <div id="gameover" class="gameover" hidden>
@@ -245,7 +248,6 @@
         <button type="button" id="download">Download PGN</button>
       </div>
       <label class="switch" id="auto-turn-row" hidden><input type="checkbox" id="auto-turn"><span>Turn the board to whoever’s move it is</span></label>
-      <label class="switch" id="aura-calm-row" hidden><input type="checkbox" id="aura-calm"><span>Calm effects: no flashing, zoom or shaking</span></label>
       <p class="hint">Right-click and drag to draw an arrow, right-click a square to circle it. Hold Shift, Ctrl or Alt for other colours. Click the board to clear them.</p>
       <details class="hex-rules" id="hex-rules" hidden>
         <summary>How Gliński’s hexagonal chess differs</summary>
@@ -266,13 +268,6 @@
     <div class="row"><button type="button" id="mode-close">Close</button></div>
   </dialog>
 
-  <!-- Before the first aura chess -->
-  <dialog id="aura-warn" class="box aura-warn" aria-labelledby="aura-warn-title" aria-describedby="aura-warn-text">
-    <h2 id="aura-warn-title">Warning: flashing lights</h2>
-    <p id="aura-warn-text">Aura chess has bright flashes, fast zooms and screen shake, which may trigger seizures in people with photosensitive epilepsy, or motion sickness. Calm effects leave all of that out. You can switch at any time beside the board.</p>
-    <div class="row"><button type="button" id="aura-gentle">Calm effects</button><button type="button" id="aura-full" class="primary">Full effects</button></div>
-  </dialog>
-
   <!-- Coming back to a game you were playing -->
   <dialog id="resume-box" class="box resume-box" aria-labelledby="resume-title">
     <h2 id="resume-title">Resume your game?</h2>
@@ -288,8 +283,8 @@
         <legend>Game</legend>
         <label><input type="radio" name="fr-variant" value="chess" checked> Chess</label>
         <label><input type="radio" name="fr-variant" value="hex"> Hexagonal chess</label>
-        <label><input type="radio" name="fr-variant" value="aura"> Aura chess</label>
       </fieldset>
+      <label class="fr-same" id="fr-aura-row"><input type="checkbox" id="fr-aura"> Aura effects: great moves are animated</label>
       <fieldset class="sides">
         <legend>You play</legend>
         <label><input type="radio" name="fr-side" value="random" checked> Random</label>

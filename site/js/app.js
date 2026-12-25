@@ -1,4 +1,4 @@
-// The chess page, for every game mode (square chess at /, hexagonal at /hex, aura chess at /aura): four
+// The chess page, for every game mode (square chess at /, hexagonal at /hex): four
 // places to go (New game, Live games, Past games, and the game mode), and the game itself. Every
 // game is kept by the server (online.js talks to it): against a person, against the bot, or two
 // players on one device. The bot (Stockfish for chess, the site's own for hex) runs in this browser
@@ -63,7 +63,7 @@ let outbox = Promise.resolve();
 let clockTimer = null, presenceTimer = null;
 
 // Each board's engines, made when first needed: the bot you play, the review's, the top lines', the
-// bar's, aura chess's (chess and aura chess share a board, so they share Stockfish too)
+// bar's, aura effects'
 const engines = {};
 function engineFor(job) {
   const all = (engines[mode.boardId] ||= {});
@@ -163,7 +163,7 @@ function render() {
     color: free ? turn : yourGame ? mine : undefined,
     dests: free || yourTurn ? destsOf(s.state) : {},
   });
-  if (mode.aura) auraWatch(s);
+  if (auraOn()) auraWatch(s);
   sounds(s);
   renderMoves(s);
   renderStatus(s);
@@ -208,7 +208,7 @@ function sounds(s) {
   else if (was.status === 'waiting' && now.status === 'playing') play('start');
   if (result && !was.over && s.live && result.score !== '*') {
     const you = isLocal() ? null : cur.you;
-    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', aura.mating ? 3.8 : 0.25);   // aura chess: after the mate's animation
+    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', aura.mating ? 3.8 : 0.25);   // aura effects: after the mate's animation
   }
 }
 function moveSound(line) {
@@ -222,7 +222,8 @@ function moveSound(line) {
 }
 globalThis.chessSounds = heard;   // for the tests
 
-// Aura chess: a really good or cool move, just played (or stepped forward to), is animated. An engine
+// Aura effects, in a game made with them: a really good or cool move, just played (or stepped
+// forward to), is animated. An engine
 // of its own looks at each position as it comes up, while the player thinks, so by the time a move is
 // made only the position after it is left to look at.
 const AURA_LATE_MS = 3000;   // a verdict slower than this comes too late to be about the move
@@ -238,26 +239,11 @@ function auraLook(pos) {
   }
   return looks.get(pos.state);
 }
-// The opening book, fetched the first time aura chess is played (without it, no book moves)
+// The opening book, fetched the first time it's needed (without it, no book moves)
 let bookLoad = null;
 const auraBook = () => (bookLoad ||= fetch('/data/book.json').then(r => r.json()).then(readBook).catch(() => { bookLoad = null; return () => false; }));
-// Before the first aura chess: a warning about the flashing, and the choice of calm effects (prefs.auraFx:
-// 'full' or 'calm'). Until it's answered, nothing is animated.
-function auraWarn() {
-  if (!mode.aura || prefs.auraFx || $('aura-warn').open) return;
-  $('aura-warn').showModal();
-}
-function auraChoose(fx) {
-  prefs.auraFx = fx;
-  savePrefs();
-  $('aura-calm').checked = fx === 'calm';
-  $('aura-warn').close();
-}
-$('aura-full').onclick = () => auraChoose('full');
-$('aura-gentle').onclick = () => auraChoose('calm');
-$('aura-warn').addEventListener('cancel', e => { e.preventDefault(); auraChoose('calm'); });   // Escape: the safe one
-$('aura-calm').checked = prefs.auraFx === 'calm';
-$('aura-calm').onchange = e => auraChoose(e.target.checked ? 'calm' : 'full');
+// Chosen when the game is made, and then the same for everyone who sees it (user, Dec 2026)
+const auraOn = () => !!mode.square && !!cur?.view.aura;
 function auraStop() {
   aura.run++;
   aura.key = aura.seen = null;
@@ -279,7 +265,6 @@ function auraWatch(s) {
 async function auraMove(s) {
   const mine = aura.run, began = performance.now(), { moves: line, state } = s.pos;
   const still = () => mine === aura.run;
-  if (!prefs.auraFx) return;
   const move = { fen: s.played.states[line.length - 1], uci: line.at(-1), prev: line.at(-2) || null };
   const wait = ms => new Promise(r => setTimeout(r, ms));
   try {
@@ -301,7 +286,8 @@ async function auraMove(s) {
     const clocks = cur.view.clocks, low = !!cur.you && !!clocks && s.live && clocks[cur.you] - (cur.view.running === cur.you ? performance.now() - cur.at : 0) < 20_000;
     aura.shown.push(what.kind);
     play(`aura-${what.style}`);
-    const over = fx.play(what, { orientation, camera: !low && !auraHeld, calm: prefs.auraFx === 'calm' });
+    if (!small(what)) play(`aura-${what.end || what.kind}`);
+    const over = fx.play(what, { orientation, camera: !low && !auraHeld });
     await (small(what) ? wait(450) : over);   // the bot needn't wait out a small one
   } catch { /* an animation is never worth an error */ } finally {
     if (still() && aura.mating) { aura.mating = false; if (cur) render(); }
@@ -494,7 +480,7 @@ async function engineMove() {
   }
   const wait = MIN_THINK_MS - (Date.now() - started);
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
-  if (mode.aura) await aura.over;   // your move's moment isn't cut short by the reply
+  if (auraOn()) await aura.over;   // your move's moment isn't cut short by the reply
   if (mine !== request || !cur || cur.id !== id) return;   // taken back, or another game opened, while it thought
   busy = false;
   if (!move || !rules.legal(latest()).includes(move)) {
@@ -571,7 +557,7 @@ const REASONS = {
 };
 function renderCard(live) {
   const box = $('gameover');
-  box.hidden = !(result && live && !cardClosed && !reviewing && !aura.mating);   // aura chess's checkmate plays first
+  box.hidden = !(result && live && !cardClosed && !reviewing && !aura.mating);   // an aura checkmate plays first
   if (box.hidden) return;
   const card = box.querySelector('.go-card');
   const you = isLocal() ? null : cur.you;
@@ -645,8 +631,8 @@ async function openGame(id, { join = false } = {}) {
     const times = !v.times ? 'no clock'
       : timeText(v.times[side]) === timeText(v.times[otherSide(side)]) ? `${timeText(v.times[side])} each`
       : `you ${timeText(v.times[side])}, them ${timeText(v.times[otherSide(side)])}`;
-    const game = mode === MODES.chess ? '' : ` in ${mode.name.toLowerCase()}`;
-    if (!join && !(await confirmBox(`${maker} invites you to play ${COLOR_NAME[side]}${game} (${times}). Play?`, 'Play'))) return go(home());
+    const game = mode === MODES.chess ? '' : ` in ${mode.name.toLowerCase()}`, effects = v.aura ? ', with aura effects' : '';
+    if (!join && !(await confirmBox(`${maker} invites you to play ${COLOR_NAME[side]}${game} (${times}${effects}). Play?`, 'Play'))) return go(home());
     try {
       await joinGame(id);
       v = await getGame(id);
@@ -1261,8 +1247,8 @@ $('rv-graph').onclick = e => {
 };
 $('go-new').onclick = () => { const a = rematch.cardAction(); if (a) rematch.click(a); else go(`${home()}#new`); };
 $('go-again').onclick = () => startGame(isLocal()
-  ? { against: 'local', evalBar: !!cur.view.evalBar }
-  : { against: 'bot', color: cur.you, level: level(), evalBar: !!cur.view.evalBar });
+  ? { against: 'local', evalBar: !!cur.view.evalBar, aura: cur.view.aura }
+  : { against: 'bot', color: cur.you, level: level(), evalBar: !!cur.view.evalBar, aura: cur.view.aura });
 $('go-close').onclick = () => { cardClosed = true; render(); };
 $('undo').onclick = takeBack;
 $('flip').onclick = () => {
@@ -1282,7 +1268,7 @@ $('ob-accept').onclick = () => onlineAction('draw');
 $('ob-decline').onclick = () => onlineAction('decline');
 $('ob-abort').onclick = () => onlineAction('abort', [isLocal() ? 'Call off this game? It isn’t kept.' : 'Call off this game? It won’t count for either side.', 'Call off']);
 
-// --- The mode: chess, hexagonal chess or aura chess, the same page ----------------------------------------------
+// --- The mode: chess or hexagonal chess, the same page ----------------------------------------------
 const home = (m = mode) => modePath(m.id);
 function setMode(id) {
   const next = modeOf(id);
@@ -1306,8 +1292,6 @@ function setMode(id) {
   $('mode-short').textContent = mode.short;   // in the narrow menu
   $('tile-new-sub').textContent = `Play a person, ${mode.botRef}, or two players here`;
   $('hex-rules').hidden = mode.id !== 'hex';
-  $('aura-calm-row').hidden = !mode.aura;
-  if (mode.aura) { auraWarn(); auraBook(); }
   // The links to the places keep you in this mode (and still open in a new tab)
   for (const a of document.querySelectorAll('a[data-nav][data-place]')) a.href = home() + a.dataset.place;
 }
@@ -1343,7 +1327,8 @@ function showView(name) {
 
 // Where the address says to be
 function route() {
-  const path = location.pathname.replace(/\/+$/, '') || '/';
+  let path = location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/aura') { path = '/'; history.replaceState(null, '', `/${location.search}${location.hash}`); }   // a mode of its own until Dec 2026
   setMode(Object.keys(MODES).find(id => modePath(id) === path) || 'chess');
   const params = new URLSearchParams(location.search);
   const id = params.get('g');
@@ -1384,6 +1369,8 @@ function showNew() {
   $('ng-level-label').firstChild.textContent = `${mode.botName === 'Stockfish' ? 'Stockfish level' : 'How long the bot thinks'} `;
   $('ng-title').textContent = mode === MODES.chess ? 'New game' : `New game of ${mode.name.toLowerCase()}`;
   $('ng-eval').checked = !!p.evalBar;
+  $('ng-aura').checked = !!p.aura;
+  $('ng-aura-row').hidden = !mode.square;
   $('ng-error').textContent = '';
   syncNew();
   // One column (phones): the form is under the board, so bring it into view. At once, with the form
@@ -1416,7 +1403,7 @@ $('new-form').addEventListener('submit', async e => {
   const side = f.querySelector('input[name=side]:checked').value;
   const tc = f.querySelector('input[name=tc]:checked').value;
   const p = newPrefs();
-  Object.assign(p, { against, side, tc, evalBar: $('ng-eval').checked });
+  Object.assign(p, { against, side, tc, evalBar: $('ng-eval').checked, ...(mode.square && { aura: $('ng-aura').checked }) });
   if (against === 'bot') prefs.levels[mode.id] = Number($('level').value);
   savePrefs();
   let times = null;
@@ -1431,7 +1418,7 @@ $('new-form').addEventListener('submit', async e => {
     : against === 'local' ? { against, evalBar: $('ng-eval').checked }
     : { against, color: side, times };
   $('ng-start').disabled = true;
-  try { await startGame(settings); } catch (err) { $('ng-error').textContent = err.message; } finally { $('ng-start').disabled = false; }
+  try { await startGame({ ...settings, aura: !!mode.square && $('ng-aura').checked }); } catch (err) { $('ng-error').textContent = err.message; } finally { $('ng-start').disabled = false; }
 });
 
 async function startGame(settings) {
@@ -1460,7 +1447,7 @@ function showLive() {
 
 // Who a side is on a card: their name, or the bot and its level
 const cardName = (g, c) => (g.players[c].bot ? `${modeOf(g.variant).botName} ${modeOf(g.variant).levelShort(g.players[c].level)}` : g.players[c].name || '?');
-const kindOf = g => ({ hex: 'Hexagonal · ', aura: 'Aura · ' })[g.variant] || '';
+const kindOf = g => (g.variant === 'hex' ? 'Hexagonal · ' : g.aura ? 'Aura · ' : '');
 
 // Games in lists: being played (in Live games, a picture of each as it was when the page opened), and past games
 function card(g, { past = false } = {}) {

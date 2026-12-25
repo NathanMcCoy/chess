@@ -1,11 +1,12 @@
-// Aura chess: which moves get an animation (site/js/aura.js). Scores are given by hand, for the side to move.
+// Aura effects: which moves get an animation (site/js/aura.js). Scores are given by hand, for the side to move.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { judge, readBook, small } from '../site/js/aura.js';
+import { ending, judge, readBook, small, SHOWN } from '../site/js/aura.js';
 import { readFileSync } from 'node:fs';
+import { ENDINGS, THEMES, sign } from '../site/js/boards/aurasigns.js';
 import { variant } from '../site/js/variants/index.js';
 
-const chess = variant('chess'), aura = variant('aura');
+const chess = variant('chess');
 const cp = (...list) => list.map(c => ({ score: { cp: c } }));
 // The last of `moves` judged, with the scores before it (best lines first) and after it
 function last(moves, before, after, start = chess.start()) {
@@ -14,12 +15,6 @@ function last(moves, before, after, start = chess.start()) {
   return judge({ fen: r.states.at(-2), uci: moves.at(-1), prev: moves.at(-2), before: before && cp(...before), after: after === undefined ? null : { cp: after } });
 }
 const from = (fen, move, before, after) => last([move], before, after, fen);
-
-test('aura chess has the rules of chess', () => {
-  assert.equal(aura.id, 'aura');
-  assert.equal(aura.start(), chess.start());
-  assert.deepEqual(aura.legal(aura.start()), chess.legal(chess.start()));
-});
 
 test('checkmate, at once, with the king it mates', () => {
   const v = last(['f2f3', 'e7e5', 'g2g4', 'd8h4']);
@@ -95,4 +90,36 @@ test('the coolest get the full treatment', () => {
   assert.equal(from('4k3/pp3ppp/8/8/8/8/PP3PPP/R3K3 w - - 0 1', 'a1d1', [500, -100], -500).kind, 'clutch');
   assert.equal(from('8/P6k/8/8/8/8/8/K7 w - - 0 1', 'a7a8n', [100, 95], -100).kind, 'under');
   assert.ok(!small(from('q3k3/8/8/3N4/8/8/8/4K3 w - - 0 1', 'd5c7', [500, 490], -500)));
+});
+
+test('checkmates end in different ways: a bishop, knight and pawn their own, a queen or rook any', () => {
+  const ends = new Set();
+  for (const f of 'abcdefgh') for (const g of 'abcdefgh') ends.add(ending({ piece: 'q', from: `${f}4`, to: `${g}7`, king: 'g8' }));
+  assert.deepEqual([...ends].sort(), Object.keys(ENDINGS).sort());
+  assert.deepEqual(['b', 'n', 'p'].map(piece => ending({ piece, from: 'a1', to: 'b2', king: 'g8' })), ['slash', 'void', 'dust']);
+  const v = last(['f2f3', 'e7e5', 'g2g4', 'd8h4']);
+  assert.equal(v.end, ending(v), 'the same every time it’s shown');
+});
+
+test('every big move has a look of its own: name, colours and sign', () => {
+  const looks = [...Object.entries(THEMES), ...Object.entries(ENDINGS)];
+  assert.equal(new Set(looks.map(([, l]) => l.name)).size, looks.length);
+  const kinds = Object.keys(SHOWN).filter(k => k !== 'mate' && !small(SHOWN[k]));
+  assert.deepEqual(Object.keys(THEMES).sort(), kinds.sort());
+  // Each sign draws something, and none throws at any moment (o counts what's drawn)
+  const e = { cx: 3.5, cy: 3.5, fx: 1.5, fy: 1.5, king: [6.5, 0.5], targets: [[6.5, 0.5], [5.5, 5.5]], bits: Array.from({ length: 200 }, (_, i) => [(i * 0.37) % 1, (i * 0.61) % 1, (i * 0.83) % 1]), hot: '1,2,3', core: '4,5,6' };
+  for (const what of [...kinds.map(kind => ({ kind })), ...Object.keys(ENDINGS).map(end => ({ kind: 'mate', end }))]) {
+    if (what.kind === 'brilliant' || what.end === 'chains') continue;   // drawn by aurafx.js itself
+    let drawn = 0, depth = 0;
+    const o = new Proxy({ globalAlpha: 1 }, { get: (t, k) => (k in t ? t[k] : (...a) => {
+      assert.ok(a.every(v => typeof v !== 'number' || Number.isFinite(v)), `${what.end || what.kind}: ${k}(${a})`);
+      if (k === 'arc' || k === 'ellipse') assert.ok(a[2] >= 0, `${what.end || what.kind}: a negative radius`);
+      if (k === 'save') depth++; if (k === 'restore') depth--;
+      if (['fill', 'stroke', 'fillRect'].includes(k)) drawn++;
+      return { addColorStop(at) { assert.ok(at >= 0 && at <= 1); } };
+    }), set: (t, k, v) => { t[k] = v; return true; } });
+    for (let s = 0; s < 4.4; s += 0.02) for (const slow of [false, true]) sign(o, s, what, { ...e, slow });
+    assert.ok(drawn > 20, `${what.end || what.kind} draws`);
+    assert.equal(depth, 0);
+  }
 });

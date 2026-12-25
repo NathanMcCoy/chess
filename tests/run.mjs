@@ -82,7 +82,7 @@ async function openBot(page, options) {
   return id;
 }
 // Starting a game from the New game page
-async function newGame(page, { against = 'person', side = 'w', level, evalBar, tc, times } = {}) {
+async function newGame(page, { against = 'person', side = 'w', level, evalBar, aura, tc, times } = {}) {
   // (New game shows on home, where the menu is hidden: no click needed when it's already open)
   if (await page.locator('#v-new').isHidden()) await page.locator('#menu a[data-view=new]:visible, .tile.primary:visible').first().click();
   const f = page.locator('#new-form');
@@ -91,6 +91,7 @@ async function newGame(page, { against = 'person', side = 'w', level, evalBar, t
   await f.locator(`input[name=side][value=${side}]`).check({ force: true });
   if (level) await f.locator('#level').evaluate((el, v) => { el.value = String(v); el.dispatchEvent(new Event('input', { bubbles: true })); }, level);
   if (evalBar !== undefined) await f.locator('#ng-eval').setChecked(evalBar);
+  if (aura !== undefined) await f.locator('#ng-aura').setChecked(aura);
   if (tc) await f.locator(`input[name=tc][value="${tc}"]`).check({ force: true });
   if (times) {
     await f.locator('input[name=tc][value=custom]').check({ force: true });
@@ -162,7 +163,7 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   const mb = page.locator('#mode-box[open]');
   await mb.waitFor();
   const modes = await mb.locator('button.mode').evaluateAll(bs => bs.map(b => `${b.dataset.mode}:${b.querySelectorAll('.thumb piece').length}`));
-  check(who, modes.join(' ') === 'chess:32 hex:36 aura:32', 'Change game mode offers chess, hexagonal chess and aura chess, each with its board', modes.join(' '));
+  check(who, modes.join(' ') === 'chess:32 hex:36', 'Change game mode offers chess and hexagonal chess, each with its board', modes.join(' '));
   await mb.locator('#mode-close').click();
 
   // New game: a person by default
@@ -1406,21 +1407,21 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   for (const p of [host, guest, viewer]) await p.close();
 }
 
-// Aura chess (/aura): ordinary chess whose great and cool moves are animated
+// Aura effects: a chess game made with them has its great and cool moves animated
 async function auraFlow(page, who, { touch }) {
   // A game on one device, some moves in, opened (as botGame does)
-  const open = async (moves, variant = 'aura') => {
-    if (!page.url().startsWith('http')) await page.goto('/aura#new');
-    const id = await page.evaluate(async ({ moves, variant }) => {
+  const open = async (moves, aura = true) => {
+    if (!page.url().startsWith('http')) await page.goto('/#new');
+    const id = await page.evaluate(async ({ moves, aura }) => {
       const post = async (path, body) => (await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'chess' }, body: JSON.stringify(body) })).json();
-      const g = await post('/api/games', { variant, against: 'local', name: 'Tester' });
+      const g = await post('/api/games', { aura, against: 'local', name: 'Tester' });
       for (const move of moves) await post(`/api/games/${g.id}/move`, { seat: g.seat, move });
       const seats = JSON.parse(localStorage.getItem('chess.seats.v1') || '{}');
       seats[g.id] = { seat: g.seat, color: g.color };
       localStorage.setItem('chess.seats.v1', JSON.stringify(seats));
       return g.id;
-    }, { moves, variant });
-    await page.goto(`${variant === 'aura' ? '/aura' : '/'}?g=${id}`);
+    }, { moves, aura });
+    await page.goto(`/?g=${id}`);
     await waitMoves(page, moves.length, 'opening the game');
     return id;
   };
@@ -1429,22 +1430,15 @@ async function auraFlow(page, who, { touch }) {
   const settled = () => page.locator('#aura-stage:not(.on)').waitFor();
   const moving = () => page.evaluate(() => getComputedStyle(document.querySelector('.aura-cam')).transform);
 
-  // The first visit: a warning about the flashing, with calm effects offered; kept in this browser
-  await page.goto('/aura');
-  const warn = page.locator('#aura-warn[open]');
-  await warn.waitFor();
-  check(who, /seizures/.test(await warn.innerText()), 'aura chess warns of flashing lights first');
-  await warn.locator('#aura-full').click();
-  await page.reload();
-  // The mode: its own address and name, and Stockfish to play
-  await page.locator('#home-board cg-board piece').first().waitFor();
-  check(who, (await page.locator('#home-title').innerText()) === 'Aura chess' && await page.locator('#home-hexboard').isHidden(), '/aura is Aura chess, on the square board');
-  check(who, await page.locator('#aura-warn[open]').count() === 0, 'the warning isn’t repeated once answered');
-  await newGame(page, { against: 'bot', side: 'w', level: 1 });
-  check(who, new URL(page.url()).pathname === '/aura', 'a new game stays in aura chess', page.url());
+  // Chosen in New game, for chess; the old address of aura chess still works
+  await page.goto('/aura#new');
+  await page.locator('#v-new:not([hidden])').waitFor();
+  check(who, new URL(page.url()).pathname === '/' && !(await page.locator('#ng-aura').isChecked()), 'the old /aura address is chess, where aura effects are off unless chosen', page.url());
+  await newGame(page, { against: 'bot', side: 'w', level: 1, aura: true });
+  check(who, await page.locator('dialog[open]').count() === 0, 'a game with aura effects starts straight away');
   await waitStatus(page, /^Your move\.$/, 'the first move');
   await move(page, 'e2', 'e4', touch);
-  await waitMoves(page, 2, 'Stockfish answering in aura chess');
+  await waitMoves(page, 2, 'Stockfish answering with aura effects');
   await waitStatus(page, /^Your move\.$/, 'after the reply');
   check(who, /^book/.test(await shown()) && await page.locator('.aura-page').isHidden() && (await moving()) === 'none', 'an opening move gets only the small book glint', await shown());
 
@@ -1455,6 +1449,7 @@ async function auraFlow(page, who, { touch }) {
   check(who, await page.locator('#gameover').isHidden(), 'checkmate is animated before the result card covers the board');
   await page.waitForTimeout(700);
   check(who, (await moving()) !== 'none' && await page.locator('.aura-pieces piece.queen.black.hero').count() === 1, 'the camera moves in on the mating queen', await moving());
+  check(who, (await page.locator('.aura-earned').getAttribute('data-name')).length > 0 && (await page.locator('#aura-stage').getAttribute('data-end')).length > 0, 'the checkmate has its ending, named');
   await screenshot(page, `${SHOTS}${who}-mate.png`);
   const counted = await page.waitForFunction(() => { const e = document.querySelector('.aura-earned'); return e.checkVisibility() && e.textContent === '+80,000 AURA'; }, null, { timeout: 5000 }).then(() => true, () => false);
   check(who, counted && (await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, 'the aura earned is counted up over the page, which gets no wider');
@@ -1497,19 +1492,24 @@ async function auraFlow(page, who, { touch }) {
   await page.locator('#gameover:not([hidden])').waitFor();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-  // Calm effects, by the switch beside the board: the same
-  await open(['f2f3', 'e7e5', 'g2g4']);
-  await page.locator('#aura-calm').check();
-  await move(page, 'd8', 'h4', touch);
-  await playing('mate');
-  check(who, (await moving()) === 'none' && await page.locator('.aura-page').isHidden(), 'calm effects leave out the camera and the page effects');
-  await page.locator('#gameover:not([hidden])').waitFor();
+  // The other endings, and a check of a different look: nothing left behind by any
+  for (const [moves, from, to, kind, end] of [
+    [['e2e4', 'e7e5', 'f1c4', 'f8c5', 'd1h5', 'g8f6'], 'h5', 'f7', 'mate', null],
+    [['e2e4', 'b8c6', 'd2d4', 'c6d4', 'g1e2', 'd4f3', 'g2f3', 'g8f6', 'e2c3', 'f6e4', 'c3e4', 'e7e6', 'd1e2', 'f8e7'], 'e4', 'f6', null, null],
+  ]) {
+    await open(moves);
+    await move(page, from, to, touch);
+    await page.locator('#aura-stage.on').waitFor();
+    if (kind) await playing(kind);
+    await settled();
+    check(who, await page.locator('.aura-page').isHidden() && (await moving()) === 'none', `${from}${to}: over, with nothing left behind`, `${await shown()}${end || ''}`);
+  }
 
   // Ordinary chess is as it was
-  await open(['f2f3', 'e7e5', 'g2g4'], 'chess');
+  await open(['f2f3', 'e7e5', 'g2g4'], false);
   await move(page, 'd8', 'h4', touch);
   await page.locator('#gameover:not([hidden])').waitFor();
-  check(who, (await shown()) === '', 'ordinary chess has no animations', await shown());
+  check(who, (await shown()) === '', 'a game made without them has no animations', await shown());
 }
 
 // A page with its errors collected: anything the security policy blocks is a failure, as the live

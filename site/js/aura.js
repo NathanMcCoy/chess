@@ -1,4 +1,4 @@
-// Aura chess: is a move worth an animation, and which one? No board or page code, so it can be tested
+// Aura effects: is a move worth an animation, and which one? No board or page code, so it can be tested
 // on its own (tests/aura.test.mjs). Judged from Stockfish's look at the positions either side of the
 // move, and from what the move does on the board. Three sizes:
 //
@@ -39,6 +39,11 @@ export const SHOWN = {
   book: { style: 'book', badge: '' },
   best: { style: 'best', badge: '★' },
 };
+// How a checkmated king goes: a bishop's, knight's or pawn's own way; a queen or rook (most mates) any of
+// them, by the squares, so everyone watching sees the same one and so does a replay
+const ENDS = ['chains', 'beam', 'slash', 'void', 'dust'];
+export const ending = ({ piece, from, to, king }) => ({ b: 'slash', n: 'void', p: 'dust' })[piece]
+  || ENDS[[...from + to + king].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % ENDS.length];
 export const small = what => what.style === 'book' || what.style === 'best';
 
 // The opening book (data/book.json, from Lichess's openings list, CC0): the positions known openings
@@ -72,7 +77,8 @@ const flipped = fen => { const f = fen.split(' '); f[1] = other(f[1]); f[3] = '-
 // inBook: whether it leads to a known opening's position
 // before: Stockfish's best lines there, best first, [{ score, pv }]; after: its score afterwards, for the
 // side then to move (neither is needed for checkmate, which is judged at once)
-// Returns null, or { kind, style, badge, from, to, piece, color, targets: [{ square, piece }], king }
+// Returns null, or { kind, style, badge, from, to, piece, color, targets: [{ square, piece }], king }, and
+// for checkmate its ending (end)
 export function judge({ fen, uci, prev = null, before = null, after = null, inBook = false }) {
   const game = new Chess(fen);
   const legal = game.moves().length;
@@ -85,7 +91,7 @@ export function judge({ fen, uci, prev = null, before = null, after = null, inBo
   // The enemy pieces the moved piece now attacks that are worth more than it (the king always is)
   const targets = theirs.filter(p => game.attackers(p.square, me).includes(m.to) && VALUE[p.type] > VALUE[moved]).map(p => ({ square: p.square, piece: p.type }));
   const say = kind => ({ kind, ...SHOWN[kind], from: m.from, to: m.to, piece: moved, color: me, targets, king });
-  if (game.isCheckmate()) return say('mate');
+  if (game.isCheckmate()) { const v = say('mate'); return { ...v, end: ending(v) }; }
   if (!before?.length || !after || legal === 1) return inBook ? say('book') : null;
 
   const best = winChance(before[0].score), now = 100 - winChance(after);

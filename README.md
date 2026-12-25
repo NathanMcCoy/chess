@@ -14,8 +14,8 @@ against Stockfish's.
 4. A bot that starts out terrible and learns from the games it plays.
 
 Stockfish runs in the player's browser, which sends its moves to the server like a player's.
-Gliński's hexagonal chess is at /hex. Aura chess, at /aura, is ordinary chess that animates great and cool
-moves: `site/js/aura.js` judges them, `site/js/boards/aurafx.js` draws them.
+Gliński's hexagonal chess is at /hex. A chess game can be made with aura effects, which animate great and cool moves: `site/js/aura.js` judges them, `site/js/boards/aurafx.js` and
+`aurasigns.js` draw them.
 
 ## License
 

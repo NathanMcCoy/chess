@@ -104,6 +104,9 @@ export const STEPS = [
    DROP TABLE accounts;`,
   // 7: two players on one device: one seat plays both sides (both seat columns hold its hash)
   `ALTER TABLE games ADD COLUMN local INTEGER NOT NULL DEFAULT 0;`,
+  // 8: aura effects are a choice made with a chess game (aura = 1), no longer a game of their own
+  `ALTER TABLE games ADD COLUMN aura INTEGER NOT NULL DEFAULT 0;
+   UPDATE games SET aura = 1, variant = 'chess' WHERE variant = 'aura';`,
 ];
 
 export function openDb(dir, { upTo = STEPS.length } = {}) {

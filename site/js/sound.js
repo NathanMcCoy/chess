@@ -3,7 +3,8 @@
 // presses a key, so the first press switches it on; a move before that simply makes no sound.
 //
 //   play(name)   'move', 'capture', 'castle', 'check', 'promote', 'start', 'win', 'lose', 'end',
-//                and aura chess's 'aura-book', 'aura-best', 'aura-blue', 'aura-gold', 'aura-mate'
+//                and for aura effects 'aura-book', 'aura-best', 'aura-blue', 'aura-gold', 'aura-mate', each
+//                followed by the move's own ('aura-royal') or the mate's ending ('aura-chains')
 //   volume(), setVolume(0-100)   kept in this browser; 50 unless changed, 0 is silent
 //   heard        the names played so far, newest last (the tests read it)
 const KEY = 'chess.volume.v1';
@@ -99,7 +100,7 @@ function tone(c, t, freq, { len = 0.5, gain = 0.08 } = {}) {
 }
 const notes = (c, t, list, step, opts) => list.forEach((f, i) => tone(c, t + i * step, f, opts));
 
-// Aura chess: a rush of air sweeping up, landing on a deep hit that falls away
+// Aura effects: a rush of air sweeping up, landing on a deep hit that falls away
 function rush(c, t, { len = 0.25, gain = 0.12 } = {}) {
   const n = Math.ceil(c.sampleRate * len), buf = c.createBuffer(1, n, c.sampleRate), data = buf.getChannelData(0);
   for (let i = 0; i < n; i++) data[i] = Math.random() * 2 - 1;
@@ -138,16 +139,35 @@ const SOUNDS = {
   'aura-best': (c, t) => tone(c, t, 1319, { len: 0.3, gain: 0.025 }),
   'aura-blue': (c, t) => { hit(c, t + 0.12, { len: 0.6, gain: 0.35 }); rush(c, t, { len: 0.16, gain: 0.06 }); notes(c, t + 0.14, [988, 1319], 0.07, { len: 0.5, gain: 0.05 }); },
   'aura-gold': (c, t) => { hit(c, t + 0.06, { len: 0.4, gain: 0.18 }); rush(c, t + 0.35, { len: 0.4 }); hit(c, t + 0.75, { from: 200, to: 30, len: 1.6, gain: 0.7 }); rush(c, t + 0.76, { len: 0.3, gain: 0.3 }); hit(c, t + 1.45, { from: 170, to: 32, len: 1.1, gain: 0.55 }); notes(c, t + 0.75, [587, 880, 1175, 1760], 0.06, { len: 1, gain: 0.05 }); },
-  // In time with the animation (boards/aurafx.js): the landing, four chains, the cracks, the shatter
+  // In time with the animation (boards/aurafx.js): the landing, the last of the king
   'aura-mate': (c, t) => {
     rush(c, t, { len: 0.68 });
     hit(c, t + 0.7, { from: 190, to: 34, len: 0.9, gain: 0.65 });
-    for (const [i, at] of [1.05, 1.18, 1.31, 1.44].entries()) { knock(c, t + at + 0.1, { pitch: 2.6 + i * 0.2, gain: 0.22, click: 1 }); knock(c, t + at + 0.15, { pitch: 3.3, gain: 0.12, click: 1 }); }
-    for (const at of [1.95, 2.07, 2.19]) knock(c, t + at, { pitch: 1.7, gain: 0.25, click: 1.6, len: 0.4 });
     rush(c, t + 2.3, { len: 0.34, gain: 0.16 });
     hit(c, t + 2.65, { from: 230, to: 26, len: 2, gain: 0.9 });
     rush(c, t + 2.66, { len: 0.5, gain: 0.45 });
   },
+  // Four chains and three cracks; a hum rising to the beam; three cuts; a long fall; the wind
+  'aura-chains': (c, t) => {
+    for (const [i, at] of [1.05, 1.18, 1.31, 1.44].entries()) { knock(c, t + at + 0.1, { pitch: 2.6 + i * 0.2, gain: 0.22, click: 1 }); knock(c, t + at + 0.15, { pitch: 3.3, gain: 0.12, click: 1 }); }
+    for (const at of [1.95, 2.07, 2.19]) knock(c, t + at, { pitch: 1.7, gain: 0.25, click: 1.6, len: 0.4 });
+  },
+  'aura-beam': (c, t) => { rush(c, t + 1.05, { len: 0.9, gain: 0.2 }); notes(c, t + 1.95, [523, 784, 1047, 1568], 0.03, { len: 1.6, gain: 0.07 }); hit(c, t + 1.95, { from: 120, to: 60, len: 1, gain: 0.4 }); },
+  'aura-slash': (c, t) => { for (const [i, at] of [1.15, 1.5, 1.95].entries()) { rush(c, t + at - 0.05, { len: 0.12, gain: 0.3 + i * 0.1 }); tone(c, t + at + 0.06, 2900 + i * 350, { len: 0.5, gain: 0.05 }); } },
+  'aura-void': (c, t) => { hit(c, t + 1.05, { from: 90, to: 28, len: 1.6, gain: 0.6 }); notes(c, t + 1.2, [392, 330, 262, 196, 131], 0.24, { len: 0.7, gain: 0.05 }); },
+  'aura-dust': (c, t) => { knock(c, t + 2.55, { pitch: 0.8, gain: 0.5 }); rush(c, t + 2.7, { len: 1.2, gain: 0.14 }); },
+  'aura-brilliant': (c, t) => notes(c, t + 1.45, [1175, 1480, 1760], 0.05, { len: 0.9, gain: 0.05 }),
+  'aura-bold': (c, t) => { rush(c, t + 0.05, { len: 0.68, gain: 0.35 }); hit(c, t + 0.75, { from: 110, to: 24, len: 2, gain: 0.6 }); },
+  'aura-clutch': (c, t) => { notes(c, t + 0.1, [2093, 2349, 2637, 3136, 3520], 0.2, { len: 0.9, gain: 0.025 }); for (let i = 0; i < 6; i++) knock(c, t + 1.45 + i * 0.045, { pitch: 3.2 + i * 0.35, gain: 0.2, click: 1.6, len: 0.5 }); },
+  'aura-royal': (c, t) => { notes(c, t + 0.75, [392, 523, 659, 784], 0.09, { len: 0.8, gain: 0.08 }); notes(c, t + 1.45, [523, 659, 784, 1047], 0.02, { len: 1.1, gain: 0.05 }); },
+  'aura-double': (c, t) => { for (const at of [0.75, 1.45]) for (let i = 0; i < 5; i++) knock(c, t + at + i * 0.035, { pitch: 2 + Math.random() * 2, gain: 0.3, click: 2, len: 0.4 }); },
+  'aura-under': (c, t) => notes(c, t + 0.2, [587, 659, 740, 880, 988, 1175, 1319, 1480], 0.12, { len: 0.6, gain: 0.045 }),
+  'aura-fork': (c, t) => { for (const at of [0.37, 0.45]) knock(c, t + at, { pitch: 2.8, gain: 0.25, click: 1.8, len: 0.5 }); },
+  'aura-promotion': (c, t) => notes(c, t + 0.1, [523, 659, 784, 1047, 1319], 0.07, { len: 0.7, gain: 0.05 }),
+  'aura-passant': (c, t) => { rush(c, t + 0.12, { len: 0.14, gain: 0.3 }); tone(c, t + 0.26, 3100, { len: 0.4, gain: 0.04 }); },
+  'aura-wins': (c, t) => { for (let i = 0; i < 9; i++) tone(c, t + 0.1 + i * 0.07, 2200 + ((i * 617) % 1300), { len: 0.22, gain: 0.03 }); },
+  'aura-threat': (c, t) => { for (const at of [0.15, 0.3, 0.42]) tone(c, t + at, 1480, { len: 0.09, gain: 0.05 }); tone(c, t + 0.55, 1976, { len: 0.35, gain: 0.07 }); },
+  'aura-check': (c, t) => notes(c, t + 0.28, [880, 830], 0.2, { len: 0.35, gain: 0.06 }),
   start: (c, t) => notes(c, t, [659, 988], 0.12, { len: 0.6 }),
   win: (c, t) => notes(c, t, [523, 659, 784], 0.11, { len: 0.8 }),
   lose: (c, t) => notes(c, t, [494, 392], 0.16, { len: 0.8 }),

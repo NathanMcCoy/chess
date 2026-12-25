@@ -13,8 +13,8 @@
 //   stalemated         the score of a stalemated position for the side to move (Gliński's ¼)
 //   pieces(state)      [[type 'P'..'K', colour]] for what's been captured and who's ahead
 //   pgn                square chess only: the game can be downloaded as PGN
-//   square             played on the square board with Stockfish (chess and aura chess, which share both)
-//   aura               great and cool moves are animated (aura.js); its engine also has glance(pos)
+//   square             played on the square board with Stockfish
+//                      (its engine also has glance(pos), for aura effects)
 import { Chess } from '../vendor/chess.js';
 import { Chessground } from '../vendor/chessground.js';
 import { Engine, LEVELS as STOCKFISH_LEVELS } from './engine.js';
@@ -22,7 +22,6 @@ import { hexBoard } from './boards/hexboard.js';
 import { CHESS_K, HEX_K, fromPawns } from './review.js';
 import chessRules from './variants/chess.js';
 import hexRules from './variants/hex.js';
-import auraRules from './variants/aura.js';
 
 const COLOR = { w: 'white', b: 'black' };
 // A move in either variant's notation: from, to, and the piece a pawn becomes ("e7e8q", "f10f11n")
@@ -108,7 +107,7 @@ function stockfish() {
     analyse: pos => e.analyse(pos.state),
     evaluate: async pos => (await e.analyse(pos.state, { depth: 14, movetime: 400 })).score,
     lines: (pos, onProgress) => e.lines(pos.state, {}, onProgress),
-    glance: pos => e.lines(pos.state, { count: 2, depth: 12, movetime: 350 }),   // aura chess's quick look
+    glance: pos => e.lines(pos.state, { count: 2, depth: 12, movetime: 350 }),   // the quick look aura effects go by
     stop: () => e.stop(),
   };
 }
@@ -245,23 +244,11 @@ const hexMode = {
   firstNumber: () => 1,
 };
 
-// Chess in every way but its animations
-const auraMode = {
-  ...chessMode,
-  id: 'aura',
-  name: 'Aura chess',
-  short: 'Aura chess',
-  about: 'The usual rules, but great moves, sacrifices and checkmates get the cinematic treatment.',
-  title: 'Aura chess · pacificfish',
-  rules: auraRules,
-  aura: true,
-};
-
-export const MODES = { chess: chessMode, hex: hexMode, aura: auraMode };
+export const MODES = { chess: chessMode, hex: hexMode };
 export const modeOf = id => MODES[id] || chessMode;
 export { VALUE };
 
-// Each board, made the first time a mode shows it (chess and aura chess share one). onMove(from, to, meta) hears its moves.
+// Each board, made the first time a mode shows it. onMove(from, to, meta) hears its moves.
 const boards = {};
 export function boardFor(mode, onMove) {
   boards[mode.boardId] ||= mode.makeBoard(document.getElementById(mode.boardId), onMove);
