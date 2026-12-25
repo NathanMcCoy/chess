@@ -163,8 +163,8 @@ function render() {
     color: free ? turn : yourGame ? mine : undefined,
     dests: free || yourTurn ? destsOf(s.state) : {},
   });
-  sounds(s);
   if (mode.aura) auraWatch(s);
+  sounds(s);
   renderMoves(s);
   renderStatus(s);
   renderCard(s.live);
@@ -208,7 +208,7 @@ function sounds(s) {
   else if (was.status === 'waiting' && now.status === 'playing') play('start');
   if (result && !was.over && s.live && result.score !== '*') {
     const you = isLocal() ? null : cur.you;
-    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', 0.25);
+    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', aura.mating ? 3.2 : 0.25);   // aura chess: after the mate's animation
   }
 }
 function moveSound(line) {
@@ -273,7 +273,7 @@ async function auraMove(s) {
       what = judge({ ...move, before, after: after[0].score });
     }
     if (!what) return;
-    await wait(170 - (performance.now() - began));   // the piece lands first
+    if (what.kind !== 'mate') await wait(170 - (performance.now() - began));   // the piece lands first (on a mate, the animation brings it)
     if (!still()) return;
     // The camera stays put while you're holding a piece, or short of time
     const clocks = cur.view.clocks, low = !!cur.you && !!clocks && s.live && clocks[cur.you] - (cur.view.running === cur.you ? performance.now() - cur.at : 0) < 20_000;

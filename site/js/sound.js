@@ -135,8 +135,17 @@ const SOUNDS = {
   check: (c, t) => { knock(c, t, { gain: 0.4 }); tone(c, t + 0.03, 1175, { len: 0.35, gain: 0.05 }); },
   promote: (c, t) => { knock(c, t); notes(c, t + 0.04, [784, 1047], 0.08, { len: 0.4, gain: 0.05 }); },
   'aura-blue': (c, t) => { rush(c, t, { len: 0.16, gain: 0.06 }); notes(c, t + 0.14, [988, 1319], 0.07, { len: 0.5, gain: 0.05 }); },
-  'aura-gold': (c, t) => { rush(c, t); hit(c, t + 0.2); notes(c, t + 0.22, [587, 880, 1175, 1760], 0.06, { len: 1, gain: 0.05 }); },
-  'aura-mate': (c, t) => { rush(c, t); hit(c, t + 0.2, { from: 180, to: 34, len: 1.4, gain: 0.4 }); notes(c, t + 0.22, [294, 440, 587], 0.02, { len: 1.5, gain: 0.05 }); },
+  'aura-gold': (c, t) => { hit(c, t + 0.06, { len: 0.4, gain: 0.18 }); rush(c, t + 0.35, { len: 0.4 }); hit(c, t + 0.75); notes(c, t + 0.75, [587, 880, 1175, 1760], 0.06, { len: 1, gain: 0.05 }); },
+  // In time with the animation (boards/aurafx.js): the landing, four chains, the cracks, the shatter
+  'aura-mate': (c, t) => {
+    rush(c, t, { len: 0.68 });
+    hit(c, t + 0.7);
+    for (const [i, at] of [1.05, 1.18, 1.31, 1.44].entries()) { knock(c, t + at + 0.1, { pitch: 2.6 + i * 0.2, gain: 0.22, click: 1 }); knock(c, t + at + 0.15, { pitch: 3.3, gain: 0.12, click: 1 }); }
+    for (const at of [1.95, 2.07, 2.19]) knock(c, t + at, { pitch: 1.7, gain: 0.25, click: 1.6, len: 0.4 });
+    rush(c, t + 2.3, { len: 0.34, gain: 0.16 });
+    hit(c, t + 2.65, { from: 190, to: 32, len: 1.3, gain: 0.42 });
+    rush(c, t + 2.66, { len: 0.12, gain: 0.25 });
+  },
   start: (c, t) => notes(c, t, [659, 988], 0.12, { len: 0.6 }),
   win: (c, t) => notes(c, t, [523, 659, 784], 0.11, { len: 0.8 }),
   lose: (c, t) => notes(c, t, [494, 392], 0.16, { len: 0.8 }),
