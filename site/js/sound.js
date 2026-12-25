@@ -6,7 +6,7 @@
 //                and for aura effects 'aura-book', 'aura-best', 'aura-blue', 'aura-gold', 'aura-mate', each
 //                followed by the move's own ('aura-royal') or the mate's ending ('aura-chains')
 //   volume(), setVolume(0-100)   kept in this browser; 50 unless changed, 0 is silent
-//   audio()      { ctx, out } to play something longer through the same volume (song.js); null: no sound
+//   audio()      { ctx, out } to play something longer through the same volume (the aura replay's song); null: no sound
 //   heard        the names played so far, newest last (the tests read it)
 const KEY = 'chess.volume.v1';
 let level = 50;
@@ -143,6 +143,9 @@ const SOUNDS = {
   promote: (c, t) => { knock(c, t); notes(c, t + 0.04, [784, 1047], 0.08, { len: 0.4, gain: 0.05 }); },
   'aura-book': (c, t) => rush(c, t, { len: 0.1, gain: 0.02 }),
   'aura-best': (c, t) => tone(c, t, 1319, { len: 0.3, gain: 0.025 }),
+  // In the aura replay the song does most of it: only a blow under it, where a great move lands, and the mate's last
+  'aura-blow': (c, t) => hit(c, t, { from: 170, to: 32, len: 0.9, gain: 0.4 }),
+  'aura-last': (c, t) => { hit(c, t, { from: 220, to: 26, len: 1.8, gain: 0.7 }); rush(c, t + 0.02, { len: 0.5, gain: 0.2 }); },
   'aura-blue': (c, t) => { hit(c, t + 0.12, { len: 0.6, gain: 0.35 }); rush(c, t, { len: 0.16, gain: 0.06 }); notes(c, t + 0.14, [988, 1319], 0.07, { len: 0.5, gain: 0.05 }); },
   'aura-gold': (c, t) => { hit(c, t + 0.06, { len: 0.4, gain: 0.18 }); rush(c, t + 0.35, { len: 0.4 }); hit(c, t + 0.75, { from: 200, to: 30, len: 1.6, gain: 0.7 }); rush(c, t + 0.76, { len: 0.3, gain: 0.3 }); hit(c, t + 1.45, { from: 170, to: 32, len: 1.1, gain: 0.55 }); notes(c, t + 0.75, [587, 880, 1175, 1760], 0.06, { len: 1, gain: 0.05 }); },
   // In time with the animation (boards/aurafx.js): the landing, the last of the king

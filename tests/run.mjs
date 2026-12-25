@@ -3,10 +3,11 @@
 // browser with its own saved game, so they can't affect each other. A failure names the device and
 // the test line, and saves a screenshot as tests/shots/<device>-failed.png.
 import { chromium, webkit, devices } from 'playwright';
-import { mkdirSync, mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { makeTune, toWav } from './tune.mjs';
 import { start } from '../server/server.mjs';   // the real server, as deployed
 import { Chess } from '../site/vendor/chess.js';   // to check that suggested moves are legal
 import hex from '../site/js/variants/hex.js';      // to set up hex positions
@@ -1506,6 +1507,16 @@ async function auraFlow(page, who, { touch }) {
     check(who, await page.locator('.aura-page').isHidden() && (await moving()) === 'none', `${from}${to}: over, with nothing left behind`, `${await shown()}${end || ''}`);
   }
 
+  // (Playwright's WebKit has no Web Audio on Windows, though iPhones do: there, a stand-in that only reads the test
+  // tune, so that all but the sound itself is tested)
+  await page.addInitScript(() => {
+    globalThis.OfflineAudioContext ||= class {
+      async decodeAudioData(file) {
+        const all = new Int16Array(file.slice(44)), samples = Float32Array.from(all, v => v / 32768);
+        return { sampleRate: new DataView(file).getUint32(24, true), numberOfChannels: 1, getChannelData: () => samples };
+      }
+    };
+  });
   // The aura replay: a finished game made without aura effects, played to the song, a move on each beat
   await open(['e2e4', 'e7e5', 'f1c4', 'b8c6', 'd1h5', 'g8f6', 'h5f7'], false);
   await page.evaluate(() => { document.querySelector('#go-close').click(); });
@@ -1515,7 +1526,11 @@ async function auraFlow(page, who, { touch }) {
   await playing('mate');
   await screenshot(page, `${SHOTS}${who}-replay.png`);
   const log = await page.evaluate(() => chessReplay.map(m => ({ ...m })));
-  check(who, log.map(m => m.ply).join() === '1,2,3,4,5,6,7' && log[0].beat === 4 && log.at(-1).kind === 'mate', 'the aura replay plays the whole game, to the mate', JSON.stringify(log));
+  check(who, log.map(m => m.ply).join() === '1,2,3,4,5,6,7' && log.at(-1).kind === 'mate', 'the aura replay plays the whole game, to the mate', JSON.stringify(log));
+  const beatLong = 60 / 112;   // the test tune's: the moves go at its speed, not the tune at theirs
+  const offBeat = log.map(m => { const x = (m.at - 0.2) / beatLong; return Math.abs(x - Math.round(x)) * beatLong; });
+  check(who, Math.max(...offBeat) < 0.03, 'at the song’s own speed', offBeat.map(v => v.toFixed(3)).join());
+  check(who, log.at(-1).drop, 'with the mate on the song’s drop', JSON.stringify(log.at(-1)));
   check(who, log.every(m => m.late > -30) && log.map(m => m.late).sort((a, b) => a - b)[3] < 120, 'each move on its beat', log.map(m => m.late).join());
   await page.waitForFunction(() => !document.querySelector('#aura-replay').checked, null, { timeout: 15000 });
   check(who, await page.locator('#aura-stage.on').count() === 0 && await page.locator('.aura-page').isHidden() && (await moving()) === 'none', 'and at the end it stops by itself, the board as it was');
@@ -1598,6 +1613,7 @@ const started = Date.now();
 const remote = process.env.SITE_URL || (process.argv.includes('--live') ? 'https://chess.pacificfish.ca' : null);
 // Games need a data folder: a throwaway one, removed at the end
 const dataDir = remote ? null : mkdtempSync(join(tmpdir(), 'chess-browser-'));
+if (!remote) { mkdirSync(join(dataDir, 'songs')); writeFileSync(join(dataDir, 'songs', 'Test tune.wav'), toWav(makeTune({ bpm: 112, seconds: 45, drop: 24, start: 0.2 }))); }   // (for the aura replay)
 const server = remote ? null : await start({ port: 0, host: '127.0.0.1', dataDir, startFrom: true });
 const BASE = remote ? remote.replace(/\/$/, '') : `http://127.0.0.1:${server.address().port}`;
 console.log(`Testing ${BASE}`);

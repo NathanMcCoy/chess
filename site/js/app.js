@@ -19,7 +19,7 @@ import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
 import { play, heard, volume, setVolume, audio } from './sound.js';
 import { judge, readBook, small } from './aura.js';
 import { lookOf } from './boards/aurasigns.js';
-import { makeSong, BEAT, INTRO } from './song.js';
+import { listen, paceFor, SIZES, LEAD } from './beats.js';
 import { auraFx } from './boards/aurafx.js';
 
 const $ = id => document.getElementById(id);
@@ -187,7 +187,8 @@ function render() {
   $('download').disabled = moves.length === 0;
   $('auto-turn-row').hidden = !(isLocal() && cur.you) || reviewing;
   $('auto-turn').checked = !!prefs.autoTurn;
-  $('aura-replay-row').hidden = !(mode.square && over && moves.length);
+  $('aura-replay-row').hidden = !(mode.square && over && moves.length && songs?.length);
+  if (mode.square && over && !songs) findSongs();
   rematch.render();
   renderOnline();
   renderClocks();
@@ -296,7 +297,7 @@ function auraFresh(what, line) {
 }
 // Its sound: the size's, then its own look's
 function auraSound(what, delay = 0) {
-  if (!replaying.on) play(`aura-${what.style}`, delay);   // (in a replay the song does the hitting)
+  play(`aura-${what.style}`, delay);
   if (small(what)) return;
   const { sign: own } = lookOf(what);
   play(`aura-${what.end || own || what.kind}`, delay + (own && what.style === 'gold' ? 0.45 : 0));
@@ -326,14 +327,42 @@ async function auraMove(s) {
   }
 }
 
-// The aura replay: a finished game (any, not only one made with aura effects) played through to a song
-// (song.js), a move on the beat. Each size of animation takes a whole number of beats, played at the rate
-// that puts its big moments on them: a gold one's at beats 1 and 2, a mate's at 1 and 4.
-const REPLAY = { none: { beats: 1 }, small: { beats: 1, rate: 1.2 }, blue: { beats: 2, rate: 1.1 }, gold: { beats: 4, rate: 1.04 }, mate: { beats: 7, rate: 0.95 } };
-const replaying = { on: false, run: 0, cue: null, song: null, log: [] };
-globalThis.chessReplay = replaying.log;   // for the tests: each move, its beat, and how late it was shown (ms)
+// The aura replay: a finished game (any, not only one made with aura effects) played through to a song, at the
+// song's speed: its beat is found, and each move lands on one (beats.js). The songs are the files in the server's
+// songs folder (server/songs.mjs); with none there, there's no replay.
+let songs = null;   // [{ file, title }], once asked for
+const heardSongs = new Map();   // file -> a promise of { buffer, song, pace }
+async function findSongs() {
+  songs = [];
+  if (!globalThis.OfflineAudioContext) return;   // a browser that can't hear them
+  try { songs = (await (await fetch('/api/songs')).json()).songs || []; } catch { /* no replay, then */ }
+  if (songs.length && cur) render();
+}
+function hearSong({ file }) {
+  if (!heardSongs.has(file)) {
+    heardSongs.set(file, (async () => {
+      const r = await fetch(`/songs/${encodeURIComponent(file)}`);
+      if (!r.ok) throw new Error('That song isn’t there any more.');
+      // (decoding needs no permission to play sound, this way)
+      const buffer = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await r.arrayBuffer());
+      const mono = Float32Array.from(buffer.getChannelData(0));
+      if (buffer.numberOfChannels > 1) { const right = buffer.getChannelData(1); for (let i = 0; i < mono.length; i++) mono[i] = (mono[i] + right[i]) / 2; }
+      const song = listen(mono, buffer.sampleRate);
+      let sum = 0;
+      for (let i = 0; i < mono.length; i += 16) sum += mono[i] ** 2;
+      return { buffer, song, pace: paceFor(song), gain: Math.min(1, 0.17 / Math.sqrt((sum * 16) / mono.length || 1)) };   // every song about as loud
+    })().catch(e => { heardSongs.delete(file); throw e; }));
+  }
+  return heardSongs.get(file);
+}
+// How fast each size of animation goes, for its blows to land on beats: the seconds they come at in it
+// (boards/aurafx.js), over the beats they should take
+const rateFor = (size, beat) => ({ small: Math.max(1, 0.8 / beat), blue: 1.5 / (beat * 1.95), gold: 0.725 / beat, mate: 2.65 / (4 * beat) })[size] || 1;
+const replaying = { on: false, run: 0, cue: null, player: null, log: [] };
+globalThis.chessReplay = replaying.log;   // for the tests: each move, its beat, when, and how late it was shown (ms)
+const replayText = text => { $('aura-replay-row').querySelector('span').textContent = text || 'Aura replay: watch the game to music'; };
 async function startReplay() {
-  if (!mode.square || !result || !moves.length || replaying.on) return;
+  if (!mode.square || !result || !moves.length || replaying.on || !songs?.length) return;
   const mine = ++replaying.run, still = () => mine === replaying.run;
   const wait = ms => new Promise(r => setTimeout(r, Math.max(0, ms)));
   replaying.on = true;
@@ -342,65 +371,87 @@ async function startReplay() {
   explore = null;
   if (view === null) view = 0;
   render();
-  // Stockfish looks ahead of the music, from here to the end
-  const { states } = played(), line = [...moves], verdicts = new Map();
-  const ahead = (async () => {
-    for (let n = shownPly() + 1; n <= line.length && still(); n++) verdicts.set(n, await auraVerdict(line.slice(0, n), states.slice(0, n + 1)).catch(() => undefined));
+  replayText('Aura replay: getting ready…');
+  const sound = audio();   // now, while the press that asked for it still counts
+  // Stockfish looks at the whole game, if it can within a few seconds: knowing where the great moves are lets them
+  // have the best of the song. (Any it hasn't reached by then, it looks at while the replay goes.)
+  const { states } = played(), line = [...moves], verdicts = new Map(), first = shownPly();
+  (async () => {
+    for (let n = first + 1; n <= line.length && still(); n++) verdicts.set(n, await auraVerdict(line.slice(0, n), states.slice(0, n + 1)).catch(() => undefined));
   })();
+  let track;
+  try { track = await hearSong(songs[Math.floor(Math.random() * songs.length)]); } catch (e) {
+    if (still()) { stopReplay(); replayText(`Aura replay: that song wouldn’t play (${e.message || e})`); }
+    return;
+  }
   const begun = performance.now();
-  while (still() && verdicts.size < Math.min(4, line.length - shownPly()) && performance.now() - begun < 5000) await wait(40);
-  if (!still()) return;
-  // The beat is the audio clock's, so moves and music can't drift apart; without sound, the page's own
-  const sound = audio();
+  while (still() && verdicts.size < line.length - first && performance.now() - begun < 6000) await wait(40);
   if (sound && sound.ctx.state !== 'running') await Promise.race([sound.ctx.resume().catch(() => {}), wait(400)]);
   if (!still()) return;
+  replayText();
+  const { song, pace } = track;
+  const sizeOf = n => { const what = verdicts.get(n); return !what ? 'none' : small(what) ? 'small' : what.style; };
+  const from = pace.begin(line.slice(first).map((_, i) => sizeOf(first + i + 1)));
+  // The time is the audio clock's, so moves and music can't drift apart; without sound, the page's own
   const heard = sound?.ctx.state === 'running' ? sound.ctx : null;
   const clock = heard ? () => heard.currentTime : () => performance.now() / 1000;
-  const zero = clock() + 0.15, at = beat => zero + beat * BEAT, late = heard?.outputLatency || 0;   // (wireless headphones play late)
+  const zero = clock() + 0.15 - pace.at(from), at = beat => zero + pace.at(beat), late = heard?.outputLatency || 0;   // (wireless headphones play late)
   if (heard) {
-    const song = replaying.song = makeSong(heard, sound.out);
-    song.start(zero);
-    song.fill(clock() + 0.3);
-    song.timer = setInterval(() => song.fill(clock() + 0.3), 50);
+    const player = heard.createBufferSource(), volume = heard.createGain();
+    player.buffer = track.buffer;
+    player.loop = true;
+    [player.loopStart, player.loopEnd] = song.loop.map(b => song.times[b]);
+    volume.gain.setValueAtTime(from ? 0 : track.gain, at(from));
+    volume.gain.linearRampToValueAtTime(track.gain, at(from) + 0.5);
+    player.connect(volume).connect(sound.out);
+    player.start(at(from), pace.at(from));
+    replaying.player = { player, volume, ctx: heard };
   }
-  let beat = INTRO;
+  let beat = from + LEAD, blow = beat;
   while (still()) {
-    // Shortly before the beat: what's next, so the song and the sounds can be ready for it
+    // Shortly before: what's next, and which beat it's for, so its sounds can be ready
     await wait((at(beat) - clock() - 0.4) * 1000);
     if (!still()) return;
     const ply = shownPly();
     if (ply >= line.length) break;
-    const what = auraFresh(verdicts.get(ply + 1) || null, line.slice(0, ply + 1)), size = !what ? 'none' : small(what) ? 'small' : what.style, { beats, rate } = REPLAY[size];
-    const { song } = replaying;
-    if (size === 'gold') { song?.hush(beat); song?.drop(beat + 1); song?.drop(beat + 2); }
-    if (size === 'mate') { song?.hush(beat); song?.drop(beat + 1); song?.hush(beat + 3); song?.drop(beat + 4, 2); song?.end(beat + beats); }
-    if (size === 'blue') song?.drop(beat, 0.4);
-    const lead = Math.max(0, at(beat) - clock());
-    play(moveSound(line.slice(0, ply + 1)), lead);
-    if (what) auraSound(what, lead);
-    await wait((at(beat) + late - clock()) * 1000);
+    const what = auraFresh(verdicts.get(ply + 1) || null, line.slice(0, ply + 1)), size = sizeOf(ply + 1);
+    const on = pace.land(beat, size), lead = Math.max(0, at(on) - clock());
+    blow = on + (SIZES[size].blow ?? 0);
+    await wait((lead - 0.4) * 1000);
     if (!still()) return;
-    if (shownPly() !== ply || explore) { beat++; continue; }   // you've stepped somewhere else: on from there
-    replaying.cue = { what, rate };
-    replaying.log.push({ ply: ply + 1, beat, late: Math.round((clock() - at(beat) - late) * 1000), kind: what?.kind || null, name: what ? lookOf(what).name || null : null });
+    const due = b => Math.max(0, at(b) - clock());
+    if (shownPly() === ply) {
+      play(moveSound(line.slice(0, ply + 1)), due(on));
+      if (size === 'gold' || size === 'mate') { play('aura-blow', due(on + 1)); play(size === 'mate' ? 'aura-last' : 'aura-blow', due(on + (size === 'mate' ? 4 : 2))); }
+    }
+    await wait((at(on) + late - clock()) * 1000);
+    if (!still()) return;
+    if (shownPly() !== ply || explore) { beat = on + 1; continue; }   // you've stepped somewhere else: on from there
+    replaying.cue = { what, rate: rateFor(size, song.beat) };
+    replaying.log.push({ ply: ply + 1, beat: on, blow, at: +(at(on) - zero).toFixed(3), late: Math.round((clock() - at(on) - late) * 1000), size, kind: what?.kind || null, drop: pace.isDrop(blow) });
     show(ply + 1);
     replaying.cue = null;
-    beat += beats;
+    beat = pace.next(on, size, ply, line.length);
   }
   if (!still()) return;
-  const mated = replaying.log.at(-1)?.kind === 'mate';
-  if (!mated) replaying.song?.end(beat);
-  await wait((at(beat + (mated ? 1 : 2)) - clock()) * 1000);
-  if (still()) stopReplay();
-  await ahead;
+  await wait((at(beat + (sizeOf(line.length) === 'mate' ? 0 : 3)) - clock()) * 1000);
+  if (still()) stopReplay(2.5);
 }
-function stopReplay() {
+function stopReplay(fade = 0.3) {
   if (!replaying.on) return;
   replaying.run++;
   replaying.on = false;
   replaying.cue = null;
-  if (replaying.song) { clearInterval(replaying.song.timer); replaying.song.stop(); replaying.song = null; }
+  if (replaying.player) {
+    const { player, volume, ctx } = replaying.player, t = ctx.currentTime;
+    volume.gain.cancelScheduledValues(t);
+    volume.gain.setValueAtTime(volume.gain.value, t);
+    volume.gain.linearRampToValueAtTime(0, t + fade);
+    player.stop(t + fade + 0.05);
+    replaying.player = null;
+  }
   $('aura-replay').checked = false;
+  replayText();
   stopEngines('aura');
   auraStop();
   if (cur) render();
