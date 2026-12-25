@@ -162,7 +162,7 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   const mb = page.locator('#mode-box[open]');
   await mb.waitFor();
   const modes = await mb.locator('button.mode').evaluateAll(bs => bs.map(b => `${b.dataset.mode}:${b.querySelectorAll('.thumb piece').length}`));
-  check(who, modes.join(' ') === 'chess:32 hex:36', 'Change game mode offers chess and hexagonal chess, each with its board', modes.join(' '));
+  check(who, modes.join(' ') === 'chess:32 hex:36 aura:32', 'Change game mode offers chess, hexagonal chess and aura chess, each with its board', modes.join(' '));
   await mb.locator('#mode-close').click();
 
   // New game: a person by default
@@ -1406,6 +1406,94 @@ async function hexFlow(page, who, { touch, mouse, freshPage }) {
   for (const p of [host, guest, viewer]) await p.close();
 }
 
+// Aura chess (/aura): ordinary chess whose great and cool moves are animated
+async function auraFlow(page, who, { touch }) {
+  // A game on one device, some moves in, opened (as botGame does)
+  const open = async (moves, variant = 'aura') => {
+    if (!page.url().startsWith('http')) await page.goto('/aura#new');
+    const id = await page.evaluate(async ({ moves, variant }) => {
+      const post = async (path, body) => (await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'chess' }, body: JSON.stringify(body) })).json();
+      const g = await post('/api/games', { variant, against: 'local', name: 'Tester' });
+      for (const move of moves) await post(`/api/games/${g.id}/move`, { seat: g.seat, move });
+      const seats = JSON.parse(localStorage.getItem('chess.seats.v1') || '{}');
+      seats[g.id] = { seat: g.seat, color: g.color };
+      localStorage.setItem('chess.seats.v1', JSON.stringify(seats));
+      return g.id;
+    }, { moves, variant });
+    await page.goto(`${variant === 'aura' ? '/aura' : '/'}?g=${id}`);
+    await waitMoves(page, moves.length, 'opening the game');
+    return id;
+  };
+  const shown = () => page.evaluate(() => chessAura.join(' '));
+  const playing = kind => page.locator(`#aura-stage.on[data-aura=${kind}]`).waitFor();
+  const settled = () => page.locator('#aura-stage:not(.on)').waitFor();
+  const moving = () => page.evaluate(() => getComputedStyle(document.querySelector('.aura-cam')).transform);
+
+  // The mode: its own address and name, and Stockfish to play
+  await page.goto('/aura');
+  await page.locator('#home-board cg-board piece').first().waitFor();
+  check(who, (await page.locator('#home-title').innerText()) === 'Aura chess' && await page.locator('#home-hexboard').isHidden(), '/aura is Aura chess, on the square board');
+  await newGame(page, { against: 'bot', side: 'w', level: 1 });
+  check(who, new URL(page.url()).pathname === '/aura', 'a new game stays in aura chess', page.url());
+  await waitStatus(page, /^Your move\.$/, 'the first move');
+  await move(page, 'e2', 'e4', touch);
+  await waitMoves(page, 2, 'Stockfish answering in aura chess');
+  await waitStatus(page, /^Your move\.$/, 'after the reply');
+  check(who, (await shown()) === '', 'an ordinary opening move isn’t animated', await shown());
+
+  // Checkmate: animated first, then the result (1. f3 e5 2. g4 Qh4#)
+  await open(['f2f3', 'e7e5', 'g2g4']);
+  await move(page, 'd8', 'h4', touch);
+  await playing('mate');
+  check(who, await page.locator('#gameover').isHidden(), 'checkmate is animated before the result card covers the board');
+  await page.waitForTimeout(700);
+  check(who, (await moving()) !== 'none' && await page.locator('.aura-pieces piece.queen.black.hero').count() === 1, 'the camera moves in on the mating queen', await moving());
+  await screenshot(page, `${SHOTS}${who}-mate.png`);
+  await page.locator('#gameover:not([hidden])').waitFor();
+  check(who, (await moving()) === 'none' && await page.locator('.aura-layer').isHidden(), 'then the board is back as it was, with the result', await moving());
+
+  // The Halloween Gambit: a bold sacrifice, judged by the real Stockfish
+  await open(['e2e4', 'e7e5', 'g1f3', 'b8c6', 'b1c3', 'g8f6']);
+  await move(page, 'f3', 'e5', touch);
+  await playing('bold');
+  await page.waitForTimeout(700);
+  await screenshot(page, `${SHOTS}${who}-bold.png`);
+  // A press ends it, and does nothing else; the next ones play as usual
+  const box = await page.locator('#aura-stage').boundingBox();
+  if (touch) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2); else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  check(who, await page.locator('#aura-stage.on').count() === 0 && await page.locator('#board square.selected').count() === 0, 'a press on the board ends the animation, picking nothing up');
+  await move(page, 'c6', 'e5', touch);
+  await waitMoves(page, 8, 'a move straight after');
+  check(who, (await page.locator('#moves button').last().innerText()) === 'Nxe5', 'and the next move lands where it’s tapped');
+
+  // Légal's mate: the queen left to be taken is brilliant. Stepping back and forward shows it again
+  await open(['e2e4', 'e7e5', 'g1f3', 'd7d6', 'f1c4', 'c8g4', 'b1c3', 'g7g6']);
+  await move(page, 'f3', 'e5', touch);
+  await playing('brilliant');
+  await settled();
+  await page.locator('#prev').click();
+  await page.locator('#next').click();
+  await playing('brilliant');
+  check(who, (await shown()) === 'brilliant brilliant', 'a sound sacrifice is brilliant, and stepping forward to it shows it again', await shown());
+  await page.locator('#prev').click();
+  check(who, await page.locator('#aura-stage.on').count() === 0, 'stepping back stops it');
+
+  // Less motion asked for: the light, but no camera
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(['f2f3', 'e7e5', 'g2g4']);
+  await move(page, 'd8', 'h4', touch);
+  await playing('mate');
+  check(who, (await moving()) === 'none', 'with reduced motion the camera stays still', await moving());
+  await page.locator('#gameover:not([hidden])').waitFor();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  // Ordinary chess is as it was
+  await open(['f2f3', 'e7e5', 'g2g4'], 'chess');
+  await move(page, 'd8', 'h4', touch);
+  await page.locator('#gameover:not([hidden])').waitFor();
+  check(who, (await shown()) === '', 'ordinary chess has no animations', await shown());
+}
+
 // A page with its errors collected: anything the security policy blocks is a failure, as the live
 // site would break the same way
 async function watchedPage(context) {
@@ -1455,6 +1543,7 @@ async function onDevice(name) {
   await Promise.all([
     run(name, (page, who) => flow(page, who, { touch: !!device.hasTouch, mouse, freshPage }), { acceptDownloads: true, fresh: true }),
     run(`${name} hex`, (page, who) => hexFlow(page, who, { touch: !!device.hasTouch, mouse, freshPage })),
+    ...(remote ? [] : [run(`${name} aura`, (page, who) => auraFlow(page, who, { touch: !!device.hasTouch }))]),   // (it leaves games behind)
   ]);
   await browser.close();
 }

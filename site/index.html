@@ -153,7 +153,8 @@
       <div class="player" id="top-player"><span class="name"></span><span class="taken"></span><span class="clock" hidden></span></div>
       <div class="board-box">
         <div id="evalbar" class="evalbar" hidden aria-label="Evaluation"><div class="fill"></div><span class="score"></span></div>
-        <div id="board" class="board"></div>
+        <!-- The stage and camera are for aura chess's animations (js/boards/aurafx.js) -->
+        <div id="aura-stage" class="aura-stage"><div class="aura-cam"><div id="board" class="board"></div></div></div>
         <div id="hexboard" hidden></div>
         <div id="gameover" class="gameover" hidden>
           <div class="go-card" role="dialog" aria-labelledby="go-title" aria-describedby="go-reason">
@@ -279,6 +280,7 @@
         <legend>Game</legend>
         <label><input type="radio" name="fr-variant" value="chess" checked> Chess</label>
         <label><input type="radio" name="fr-variant" value="hex"> Hexagonal chess</label>
+        <label><input type="radio" name="fr-variant" value="aura"> Aura chess</label>
       </fieldset>
       <fieldset class="sides">
         <legend>You play</legend>

@@ -28,8 +28,9 @@
 //   noMoves(pos)         the result when the side to move has none: checkmate or stalemate
 import chess from './chess.js';
 import hex from './hex.js';
+import aura from './aura.js';
 
-export const VARIANTS = { [chess.id]: chess, [hex.id]: hex };
+export const VARIANTS = { [chess.id]: chess, [hex.id]: hex, [aura.id]: aura };
 export const DEFAULT_VARIANT = chess.id;
 
 // The variant for an id, or null. Saved games from before variants existed have none: they're chess.

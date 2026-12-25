@@ -603,3 +603,25 @@ body[data-view="home"] .top .menu { visibility: hidden; }
 .home-new-head .back { color: var(--accent); font-weight: 700; text-decoration: none; padding: 4px 2px; }
 .home-new-head .back:hover { text-decoration: underline; }
 .home-new .new-form { padding: 16px; }
+
+/* Aura chess's animations (js/boards/aurafx.js): the stage clips, the camera inside it moves */
+.aura-stage { position: relative; flex: none; border-radius: 4px; }
+.aura-stage[hidden] { display: none; }
+.aura-stage.on { overflow: hidden; isolation: isolate; background: #0a0808; }
+.aura-cam { position: relative; }
+.aura-layer { position: absolute; inset: 0; z-index: 12; pointer-events: none; }
+.aura-layer[hidden] { display: none; }
+.aura-layer > * { position: absolute; }
+.aura-canvas, .aura-layer .aura-pieces { inset: 0; width: 100%; height: 100%; }
+.aura-tint { position: absolute; inset: 0; z-index: 11; pointer-events: none; mix-blend-mode: multiply; }
+.aura-tint[hidden] { display: none; }
+.aura-tint.gold { background: radial-gradient(circle at var(--x) var(--y), #ffe2a6, #a5834f 24%, #57442c 48%, #2a2118 80%); }
+.aura-tint.mate { background: radial-gradient(circle at var(--x) var(--y), #ffb0a8, #e8606a 35%, #7c2230 80%); }
+.aura-tint.blue { background: radial-gradient(circle at var(--x) var(--y), #f0faff, #8fb3cc 60%, #6d90aa); }
+.aura-pieces piece.hero { z-index: 3; filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.55)); }
+.aura-badge {
+  display: grid; place-items: center; width: 5.4%; height: 5.4%; border-radius: 50%; transform: translate(-50%, -50%);
+  font: 900 11px/1 system-ui, sans-serif; color: #fff; background: #3d95d6; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.5);
+}
+.aura-layer.gold .aura-badge { background: #e08a1e; }
+.aura-layer.mate .aura-badge { background: #6fae2e; }

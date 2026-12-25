@@ -142,8 +142,9 @@ export function askForGame(variant = 'chess', preset = null) {
 // Both sides' times: "10+5 each", or "White 3+2, Black 10+5"
 export const bothTimes = t => (!t ? 'no clock' : timeText(t.w) === timeText(t.b) ? `${timeText(t.w)} each` : `White ${timeText(t.w)}, Black ${timeText(t.b)}`);
 const SIDE = { w: 'White', b: 'Black' };
-// A game's address: under /hex for hexagonal chess (the same page, in that mode)
-export const gamePath = (id, variant) => `${variant === 'hex' ? '/hex' : '/'}?g=${encodeURIComponent(id)}`;
+// Each mode's address (the same page, in that mode), and a game's
+export const modePath = variant => ({ hex: '/hex', aura: '/aura' })[variant] || '/';
+export const gamePath = (id, variant) => `${modePath(variant)}?g=${encodeURIComponent(id)}`;
 
 // Live games, kept up to date from the server while open: calls onList({ open }) on every change.
 // Returns a function that stops it.
@@ -195,7 +196,7 @@ export function rematchPreset(v, you) {
   const them = you === 'w' ? 'b' : 'w';
   return { rematch: true, variant: v.variant, color: them, times: v.times && { [them]: v.times[you], [you]: v.times[them] } };
 }
-const gameName = variant => (variant === 'hex' ? 'Hexagonal chess' : 'Chess');
+const gameName = variant => ({ hex: 'Hexagonal chess', aura: 'Aura chess' })[variant] || 'Chess';
 // "Hexagonal chess, you'd play White, 10+5 each"
 export const offerText = offer => `${gameName(offer.variant)}, you’d play ${SIDE[offer.side]}, ${bothTimes(offer.times)}`;
 

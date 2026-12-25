@@ -41,7 +41,7 @@ const LIMITS = { minMinutes: 0.5, maxMinutes: 180, maxIncrement: 180 };
 const STANDS = 1000;   // how many games' positions are kept worked out (well under 1 MB)
 export const NAME = { min: 3, max: 16 };
 // Each variant's bot: its name and how many levels it has (Stockfish's 1 to 10; the hex bot's 1 to 3)
-export const BOTS = { chess: { name: 'Stockfish', levels: 10 }, hex: { name: 'The bot', levels: 3 } };
+export const BOTS = { chess: { name: 'Stockfish', levels: 10 }, hex: { name: 'The bot', levels: 3 }, aura: { name: 'Stockfish', levels: 10 } };
 
 // A display name: 3 to 16 characters (letters of any language, numbers, spaces, punctuation), with
 // spaces at the ends dropped and runs of them made one. Anyone may use any name.

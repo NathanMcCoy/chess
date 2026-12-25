@@ -1,4 +1,4 @@
-// The chess page, for every game mode (square chess at /, Gliński's hexagonal chess at /hex): four
+// The chess page, for every game mode (square chess at /, hexagonal at /hex, aura chess at /aura): four
 // places to go (New game, Live games, Past games, and the game mode), and the game itself. Every
 // game is kept by the server (online.js talks to it): against a person, against the bot, or two
 // players on one device. The bot (Stockfish for chess, the site's own for hex) runs in this browser
@@ -10,13 +10,15 @@
 import { Chess } from '../vendor/chess.js';
 import { RATING, RATINGS, rate, accuracy, whiteChance, evalText } from './review.js';
 import {
-  getGame, joinGame, act, follow, clockText, timeText, bothTimes, createGame, gamePath, rematchButtons,
+  getGame, joinGame, act, follow, clockText, timeText, bothTimes, createGame, gamePath, modePath, rematchButtons,
   followLobby, myGames, liveGames, pastGames, allSeats, seatFor,
 } from './online.js';
 import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
 import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
 import { play, heard, volume, setVolume } from './sound.js';
+import { judge } from './aura.js';
+import { auraFx } from './boards/aurafx.js';
 
 const $ = id => document.getElementById(id);
 const COLOR_NAME = { w: 'White', b: 'Black' };
@@ -60,17 +62,18 @@ let pending = 0;            // your moves sent and not answered yet
 let outbox = Promise.resolve();
 let clockTimer = null, presenceTimer = null;
 
-// Each mode's engines, made when first needed: the bot you play, the review's, the top lines', the bar's
+// Each board's engines, made when first needed: the bot you play, the review's, the top lines', the
+// bar's, aura chess's (chess and aura chess share a board, so they share Stockfish too)
 const engines = {};
 function engineFor(job) {
-  const all = (engines[mode.id] ||= {});
+  const all = (engines[mode.boardId] ||= {});
   if (!all[job]) {
     all[job] = mode.engine();
     if (job === 'player') all[job].ready.catch(e => { engineError = e.message || String(e); if (cur) render(); });
   }
   return all[job];
 }
-const stopEngines = (...jobs) => { for (const j of jobs) engines[mode.id]?.[j]?.stop(); };
+const stopEngines = (...jobs) => { for (const j of jobs) engines[mode.boardId]?.[j]?.stop(); };
 
 // Plays a game through the rules, remembering the last few (render asks again and again)
 const replays = new Map();
@@ -161,6 +164,7 @@ function render() {
     dests: free || yourTurn ? destsOf(s.state) : {},
   });
   sounds(s);
+  if (mode.aura) auraWatch(s);
   renderMoves(s);
   renderStatus(s);
   renderCard(s.live);
@@ -213,10 +217,76 @@ function moveSound(line) {
   if (mode.inCheck(after)) return 'check';
   if (/[qrbn]$/.test(m)) return 'promote';
   if (mode.pieces(after).length < mode.pieces(before).length) return 'capture';
-  if (mode.id === 'chess' && /^e1[gc]1$|^e8[gc]8$/.test(m) && new Chess(before).get(m.slice(0, 2))?.type === 'k') return 'castle';
+  if (mode.square && /^e1[gc]1$|^e8[gc]8$/.test(m) && new Chess(before).get(m.slice(0, 2))?.type === 'k') return 'castle';
   return 'move';
 }
 globalThis.chessSounds = heard;   // for the tests
+
+// Aura chess: a really good or cool move, just played (or stepped forward to), is animated. An engine
+// of its own looks at each position as it comes up, while the player thinks, so by the time a move is
+// made only the position after it is left to look at.
+const AURA_LATE_MS = 3000;   // a verdict slower than this comes too late to be about the move
+const fx = auraFx($('aura-stage'));
+const aura = { run: 0, key: null, seen: null, over: Promise.resolve(), mating: false, shown: [] };
+globalThis.chessAura = aura.shown;   // for the tests: the kinds shown so far
+const looks = new Map();   // position -> a promise of its best two lines (null: couldn't say)
+function auraLook(pos) {
+  if (settled(pos)) return Promise.resolve([{ score: settled(pos) }]);
+  if (!looks.has(pos.state)) {
+    looks.set(pos.state, engineFor('aura').glance(pos).catch(() => { looks.delete(pos.state); return null; }));
+    if (looks.size > 400) looks.delete(looks.keys().next().value);
+  }
+  return looks.get(pos.state);
+}
+function auraStop() {
+  aura.run++;
+  aura.key = aura.seen = null;
+  aura.mating = false;
+  fx.stop();
+}
+function auraWatch(s) {
+  const key = explore ? null : `${cur.id}|${s.pos.moves.join(' ')}`, was = aura.seen, facing = orientation;
+  if (key === aura.key) { if (aura.facing !== facing) fx.stop(); aura.facing = facing; return; }
+  auraStop();
+  aura.facing = facing;
+  aura.key = key;
+  if (!key) return;
+  const line = s.pos.moves;
+  aura.seen = { id: cur.id, n: line.length, line: line.join(' ') };
+  if (was && was.id === cur.id && line.length === was.n + 1 && aura.seen.line.startsWith(was.line)) aura.over = auraMove(s);
+  else if (s.live && playing()) auraLook(s.pos);
+}
+async function auraMove(s) {
+  const mine = aura.run, began = performance.now(), { moves: line, state } = s.pos;
+  const still = () => mine === aura.run;
+  const move = { fen: s.played.states[line.length - 1], uci: line.at(-1), prev: line.at(-2) || null };
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  try {
+    let what = mode.inCheck(state) && !rules.legal(state).length ? judge(move) : null;
+    aura.mating = !!what;
+    if (!what) {
+      if (!s.live) await wait(150);   // stepping through quickly: only where you stop is looked at
+      if (!still()) return;
+      const looked = Promise.all([auraLook({ start, moves: line.slice(0, -1), state: move.fen }), auraLook(s.pos)]);
+      const [before, after] = (await Promise.race([looked, wait(AURA_LATE_MS)])) || [];
+      if (!still() || !before || !after?.[0]) return;
+      what = judge({ ...move, before, after: after[0].score });
+    }
+    if (!what) return;
+    await wait(170 - (performance.now() - began));   // the piece lands first
+    if (!still()) return;
+    // The camera stays put while you're holding a piece, or short of time
+    const clocks = cur.view.clocks, low = !!cur.you && !!clocks && s.live && clocks[cur.you] - (cur.view.running === cur.you ? performance.now() - cur.at : 0) < 20_000;
+    aura.shown.push(what.kind);
+    play(`aura-${what.style}`);
+    await fx.play(what, { orientation, camera: !low && !auraHeld });
+  } catch { /* an animation is never worth an error */ } finally {
+    if (still() && aura.mating) { aura.mating = false; if (cur) render(); }
+  }
+}
+let auraHeld = false;   // a press on the board not yet let go
+$('aura-stage').addEventListener('pointerdown', () => { auraHeld = true; });
+for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { auraHeld = false; }, { capture: true });
 
 function renderMoves(s) {
   const list = $('moves');
@@ -401,6 +471,7 @@ async function engineMove() {
   }
   const wait = MIN_THINK_MS - (Date.now() - started);
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  if (mode.aura) await aura.over;   // your move's moment isn't cut short by the reply
   if (mine !== request || !cur || cur.id !== id) return;   // taken back, or another game opened, while it thought
   busy = false;
   if (!move || !rules.legal(latest()).includes(move)) {
@@ -477,7 +548,7 @@ const REASONS = {
 };
 function renderCard(live) {
   const box = $('gameover');
-  box.hidden = !(result && live && !cardClosed && !reviewing);
+  box.hidden = !(result && live && !cardClosed && !reviewing && !aura.mating);   // aura chess's checkmate plays first
   if (box.hidden) return;
   const card = box.querySelector('.go-card');
   const you = isLocal() ? null : cur.you;
@@ -551,7 +622,7 @@ async function openGame(id, { join = false } = {}) {
     const times = !v.times ? 'no clock'
       : timeText(v.times[side]) === timeText(v.times[otherSide(side)]) ? `${timeText(v.times[side])} each`
       : `you ${timeText(v.times[side])}, them ${timeText(v.times[otherSide(side)])}`;
-    const game = mode.id === 'chess' ? '' : ` in ${mode.name.toLowerCase()}`;
+    const game = mode === MODES.chess ? '' : ` in ${mode.name.toLowerCase()}`;
     if (!join && !(await confirmBox(`${maker} invites you to play ${COLOR_NAME[side]}${game} (${times}). Play?`, 'Play'))) return go(home());
     try {
       await joinGame(id);
@@ -593,6 +664,7 @@ function closeGame() {
     board.setAutoShapes([]);   // shapes left on a hidden board are drawn at NaN when it's measured at 0 × 0
     board.clearShapes();
   }
+  auraStop();
   if (!cur) return;
   stopEngine();
   dropReview();
@@ -861,7 +933,7 @@ function renderLines() {
   if (!key) return;
   if (error) head.textContent = `${mode.botName} isn’t working: ${error}.`;
   else if (over) head.textContent = 'No moves to suggest: the game is over here.';
-  else head.textContent = depth ? `Top lines · depth ${depth}${done || mode.id === 'chess' ? '' : ' · thinking…'}` : 'Top lines · thinking…';
+  else head.textContent = depth ? `Top lines · depth ${depth}${done || mode.square ? '' : ' · thinking…'}` : 'Top lines · thinking…';
   box.append(head);
   const turn = rules.turn(pos.state);
   for (const line of lines) {
@@ -937,7 +1009,7 @@ function wantEval(pos) {
   drawBar(evalState.score, evalState.turn);
 }
 async function askEval() {
-  if (evalBusy) { if (mode.id === 'chess') stopEngines('eval'); return; }   // the loop below asks again, about where the board is now
+  if (evalBusy) { if (mode.square) stopEngines('eval'); return; }   // the loop below asks again, about where the board is now
   evalBusy = true;
   const evaler = engineFor('eval');
   try {
@@ -1187,19 +1259,20 @@ $('ob-accept').onclick = () => onlineAction('draw');
 $('ob-decline').onclick = () => onlineAction('decline');
 $('ob-abort').onclick = () => onlineAction('abort', [isLocal() ? 'Call off this game? It isn’t kept.' : 'Call off this game? It won’t count for either side.', 'Call off']);
 
-// --- The mode: chess or hexagonal chess, the same page ----------------------------------------------
-const home = (m = mode) => (m.id === 'hex' ? '/hex' : '/');
+// --- The mode: chess, hexagonal chess or aura chess, the same page ----------------------------------------------
+const home = (m = mode) => modePath(m.id);
 function setMode(id) {
   const next = modeOf(id);
   if (board && next === mode) return;
   if (cur) closeGame();
-  for (const e of Object.values(engines[mode.id] || {})) e.stop();
+  for (const e of Object.values(engines[mode.boardId] || {})) e.stop();
   evalState = { key: null };
   lineState = { key: null, lines: [], depth: 0 };
   mode = next;
   rules = mode.rules;
   replays.clear();
-  for (const m of Object.values(MODES)) $(m.boardId).hidden = m !== mode;
+  for (const m of Object.values(MODES)) $(m.boardId).hidden = m.boardId !== mode.boardId;
+  $('aura-stage').hidden = !mode.square;   // around the square board: empty, it would still take room beside the hex one
   board = boardFor(mode, onBoardMove);
   document.body.dataset.mode = mode.id;
   document.body.classList.toggle('hex-page', mode.id === 'hex');
@@ -1218,9 +1291,9 @@ function setMode(id) {
 // Home's board: the mode's own, in its starting position, made the first time each is shown
 const homeBoards = {};
 function showHomeBoard() {
-  for (const m of Object.values(MODES)) $(`home-${m.boardId}`).hidden = m !== mode;
-  homeBoards[mode.id] ||= mode.makeBoard($(`home-${mode.boardId}`), () => {});
-  const b = homeBoards[mode.id];
+  for (const m of Object.values(MODES)) $(`home-${m.boardId}`).hidden = m.boardId !== mode.boardId;
+  homeBoards[mode.boardId] ||= mode.makeBoard($(`home-${mode.boardId}`), () => {});
+  const b = homeBoards[mode.boardId];
   b.set({ state: mode.rules.start(), orientation: 'w', last: null, check: null, color: undefined, dests: {} });
   requestAnimationFrame(() => b.redraw());
 }
@@ -1245,7 +1318,8 @@ function showView(name) {
 
 // Where the address says to be
 function route() {
-  setMode(location.pathname.replace(/\/+$/, '') === '/hex' ? 'hex' : 'chess');
+  const path = location.pathname.replace(/\/+$/, '') || '/';
+  setMode(Object.keys(MODES).find(id => modePath(id) === path) || 'chess');
   const params = new URLSearchParams(location.search);
   const id = params.get('g');
   if (id) {
@@ -1283,7 +1357,7 @@ function showNew() {
   $('level').value = String(prefs.levels[mode.id] || mode.defaultLevel);
   $('ng-bot-name').textContent = mode.botName;
   $('ng-level-label').firstChild.textContent = `${mode.botName === 'Stockfish' ? 'Stockfish level' : 'How long the bot thinks'} `;
-  $('ng-title').textContent = mode.id === 'chess' ? 'New game' : `New game of ${mode.name.toLowerCase()}`;
+  $('ng-title').textContent = mode === MODES.chess ? 'New game' : `New game of ${mode.name.toLowerCase()}`;
   $('ng-eval').checked = !!p.evalBar;
   $('ng-error').textContent = '';
   syncNew();
@@ -1306,7 +1380,7 @@ function syncNew() {
   $('ng-w-label').textContent = same ? 'Both sides' : 'White';
   if (same) { $('ng-b-min').value = $('ng-w-min').value; $('ng-b-inc').value = $('ng-w-inc').value; }
   const n = Number($('level').value);
-  $('level-name').textContent = mode.id === 'chess' ? `${n}: ${mode.levels[n - 1].name}` : mode.levels[n - 1].name;
+  $('level-name').textContent = mode.square ? `${n}: ${mode.levels[n - 1].name}` : mode.levels[n - 1].name;
 }
 $('new-form').addEventListener('input', syncNew);
 $('new-form').addEventListener('change', syncNew);
@@ -1361,7 +1435,7 @@ function showLive() {
 
 // Who a side is on a card: their name, or the bot and its level
 const cardName = (g, c) => (g.players[c].bot ? `${modeOf(g.variant).botName} ${modeOf(g.variant).levelShort(g.players[c].level)}` : g.players[c].name || '?');
-const kindOf = g => (g.variant === 'hex' ? 'Hexagonal · ' : '');
+const kindOf = g => ({ hex: 'Hexagonal · ', aura: 'Aura · ' })[g.variant] || '';
 
 // Games in lists: being played (in Live games, a picture of each as it was when the page opened), and past games
 function card(g, { past = false } = {}) {

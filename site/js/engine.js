@@ -1,7 +1,7 @@
 // Stockfish in a background worker, so the page never freezes while it thinks. It speaks UCI, the
 // standard text protocol for chess engines: we send lines like "go depth 6", it answers with lines
 // like "bestmove e2e4".
-const ENGINE = 'vendor/stockfish/stockfish-19-lite-single.js';
+const ENGINE = '/vendor/stockfish/stockfish-19-lite-single.js';
 // Some failures make no sound at all (a missing .wasm file: the worker just never answers), so every
 // wait has a time limit. Generous ones: a slow phone on a slow connection takes a while to fetch
 // and start the 1.8 MB engine, and the strongest level thinks for 2 s.
