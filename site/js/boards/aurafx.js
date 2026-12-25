@@ -1,0 +1,346 @@
+// The animations of aura chess, over the square board, after a video the site's owner likes:
+//   blue   the move flashes, the camera leans in a little
+//   gold   a sacrifice: a flash, its square lit (teal if brilliant), then it catches fire, the board
+//          goes dark around it, and it pulses as the camera swings
+//   mate   the piece flips through the air to its square; chains snap onto the king one by one; he
+//          cracks, and shatters
+//
+//   <div class="aura-stage"> (clips)  >  <div class="aura-cam"> (the camera)  >  the board
+//
+// play(what, { orientation, camera }) shows one, and resolves when it's over; stop() ends it at once.
+// The board underneath is never changed, so a move can arrive meanwhile. While the camera has moved,
+// squares aren't where they look: a press on the board then just ends the animation.
+const PIECE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+// ms: how long; hot, core: the light's colours; fill: the square's (first: before a gold one ignites)
+const LOOK = {
+  gold: { ms: 2350, hot: '255,190,70', core: '255,236,170', fill: ['#e8892a', '#b8541a'], sparks: 70 },
+  mate: { ms: 3700, hot: '255,70,60', core: '255,225,120', fill: ['#d8e63a', '#7fb82a'], sparks: 60 },
+  blue: { ms: 1250, hot: '110,205,255', core: '225,246,255', fill: ['#4fb8f5', '#2a8ad8'], sparks: 26 },
+};
+const FIRST = { brilliant: ['60,235,205', '#2fe0c4', '#17b59c'], bold: ['255,200,90', '#ffc24a', '#e39a1c'] };
+const CALM_MS = 1500;                          // with reduced motion: the light only
+const IGNITE = 0.45;                           // gold: when the square catches fire (seconds)
+const LAND = 0.7, CHAINS = [1.05, 1.18, 1.31, 1.44], CRACK = 1.95, SHATTER = 2.65;   // mate
+const CORNERS = [[-1, -0.75], [1, -0.7], [-1, 0.75], [1, 0.85]];   // where the chains come from
+const PAD = 2;                                 // the canvases reach this many squares past the board
+const ease = p => 1 - (1 - clamp(p, 0, 1)) ** 3;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+export function auraFx(stage) {
+  const cam = stage.querySelector('.aura-cam');
+  const make = (cls, tag = 'div') => { const e = document.createElement(tag); e.className = cls; return e; };
+  const layer = make('aura-layer');
+  const tint = make('aura-tint'), canvas = make('aura-canvas', 'canvas'), over = make('aura-canvas', 'canvas'), pieces = make('cg-wrap aura-pieces'), badge = make('aura-badge');
+  layer.setAttribute('aria-hidden', 'true');
+  tint.setAttribute('aria-hidden', 'true');
+  layer.append(canvas, pieces, over, badge);   // over: what's in front of the pieces
+  layer.hidden = tint.hidden = true;
+  cam.append(tint, layer);   // the tint on its own: it multiplies the board under it, which it couldn't from inside the layer
+
+  let now = null;      // what's playing: { done, moves: [Animation], frame, timer, camera }
+  let swallow = false; // the press that ended an animation does nothing else
+
+  function stop() {
+    if (!now) return;
+    const n = now;
+    now = null;
+    clearTimeout(n.timer);
+    cancelAnimationFrame(n.frame);
+    for (const a of n.moves) a.cancel();
+    layer.hidden = tint.hidden = true;
+    stage.classList.remove('on');
+    delete stage.dataset.aura;
+    n.done();
+  }
+
+  stage.addEventListener('pointerdown', e => {
+    swallow = !!now?.camera;
+    stop();
+    if (swallow) { e.stopImmediatePropagation(); e.preventDefault(); }
+  }, { capture: true });
+  for (const type of ['mousedown', 'touchstart', 'click', 'contextmenu']) {
+    stage.addEventListener(type, e => { if (swallow) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); } }, { capture: true, passive: false });
+  }
+
+  function play(what, { orientation = 'w', camera = true } = {}) {
+    stop();
+    const size = cam.clientWidth;
+    if (!size || document.hidden) return Promise.resolve();
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (calm) camera = false;
+    const look = LOOK[what.style], mate = what.style === 'mate' && !calm, gold = what.style === 'gold';
+    // A square's column and row on screen, 0 to 7
+    const at = sq => { const f = sq.charCodeAt(0) - 97, r = Number(sq[1]) - 1; return orientation === 'b' ? [7 - f, r] : [f, 7 - r]; };
+    const [col, row] = at(what.to);
+    const cx = col + 0.5, cy = row + 0.5;
+
+    stage.classList.add('on');
+    stage.dataset.aura = what.kind;
+    layer.className = `aura-layer ${what.style}`;
+    tint.className = `aura-tint ${what.style}`;
+    badge.classList.toggle('teal', what.kind === 'brilliant');
+    layer.hidden = tint.hidden = false;
+    tint.style.setProperty('--x', `${cx * 12.5}%`);
+    tint.style.setProperty('--y', `${cy * 12.5}%`);
+
+    // The piece again, over its burning square, and those it threatens (or the mated king)
+    const marked = what.style === 'mate' ? [{ square: what.king, piece: 'k' }] : what.targets;
+    const copy = (sq, type, color, cls) => {
+      const p = document.createElement('piece'), [c, r] = at(sq);
+      p.className = `${color === 'w' ? 'white' : 'black'} ${PIECE[type]} ${cls}`;
+      p.style.left = `${c * 12.5}%`;
+      p.style.top = `${r * 12.5}%`;
+      return p;
+    };
+    const hero = copy(what.to, what.piece, what.color, 'hero');
+    pieces.replaceChildren(...marked.map(t => copy(t.square, t.piece, what.color === 'w' ? 'b' : 'w', 'target')), hero);
+    badge.textContent = what.badge;
+    badge.style.left = `${clamp((col + 1) * 12.5, 0, 97)}%`;
+    badge.style.top = `${clamp(row * 12.5, 3, 100)}%`;
+
+    const ms = calm ? CALM_MS : look.ms, moves = [];
+    const t = s => clamp((s * 1000) / ms, 0, 1);   // seconds to a keyframe's offset
+    const run = (el, frames) => moves.push(el.animate(frames, { duration: ms, fill: 'both' }));
+    const outAt = 1 - 380 / ms;
+    const [fromCol, fromRow] = at(what.from);
+    run(layer, [{ opacity: 0 }, { opacity: 1, offset: t(0.1) }, { opacity: 1, offset: outAt }, { opacity: 0 }]);
+    // The dark falls as gold ignites; on a mate as the piece comes down
+    const dark = calm ? 0.1 : gold ? IGNITE + 0.25 : mate ? LAND : 0.15;
+    run(tint, [{ opacity: 0 }, { opacity: calm ? 0 : 0.25, offset: t(dark * 0.5) }, { opacity: 1, offset: t(dark) }, { opacity: 1, offset: outAt }, { opacity: 0 }]);
+    if (!calm) {
+      const pop = mate ? LAND : 0.08;
+      const b = 'translate(-50%,-50%) ';
+      run(badge, [{ transform: `${b}scale(0)` }, { transform: `${b}scale(0)`, offset: t(pop) }, { transform: `${b}scale(1.4)`, offset: t(pop + 0.12) }, { transform: `${b}scale(1)`, offset: t(pop + 0.22) }, { transform: `${b}scale(1)` }]);
+    }
+    if (mate) {
+      // End over end from where it stood, rising towards you on the way
+      const dx = (fromCol - col) * 100, dy = (fromRow - row) * 100;
+      const fly = (p, turn, size) => `perspective(400px) translate(${dx * (1 - p)}%, ${dy * (1 - p)}%) rotateX(${turn}deg) scale(${size})`;
+      run(hero, [
+        { transform: fly(0, 0, 1) }, { transform: fly(0.12, -80, 1.35), offset: t(LAND * 0.3) }, { transform: fly(0.45, -190, 1.6), offset: t(LAND * 0.6) },
+        { transform: fly(1, -360, 1.15), offset: t(LAND) }, { transform: fly(1, -360, 1.05), offset: t(LAND + 0.15) }, { transform: fly(1, -360, 1.1), offset: outAt }, { transform: fly(1, -360, 1) },
+      ]);
+      const king = pieces.querySelector('.target');
+      run(king, [{ opacity: 1 }, { opacity: 1, offset: t(SHATTER) }, { opacity: 0, offset: t(SHATTER + 0.02) }, { opacity: 0, offset: outAt }, { opacity: 1 }]);
+    } else if (!calm) {
+      const beat = gold ? [[IGNITE + 0.3, 1.25], [IGNITE + 1, 1.22]] : [];
+      run(hero, [{ transform: 'scale(1)' }, { transform: 'scale(1.3)', offset: t(0.1) }, { transform: 'scale(1.05)', offset: t(0.25) },
+        ...beat.flatMap(([when, big]) => [{ transform: 'scale(1.08)', offset: t(when - 0.05) }, { transform: `scale(${big})`, offset: t(when) }, { transform: 'scale(1.1)', offset: t(when + 0.25) }]),
+        { transform: 'scale(1.08)', offset: outAt }, { transform: 'scale(1)' }]);
+    }
+    if (camera) {
+      // Looking at a point (in squares), most of the way to putting it in the middle
+      const pose = (x, y, zoom, tilt, dx = 0, dy = 0) => ({ transform: `translate(${((4 - x) * 0.8 * zoom * 12.5 + dx).toFixed(2)}%, ${((4 - y) * 0.8 * zoom * 12.5 + dy).toFixed(2)}%) rotate(${tilt}deg) scale(${zoom})` });
+      const home = { transform: 'translate(0%, 0%) rotate(0deg) scale(1)' };
+      const jolt = (x, y, z, tilt, when, size) => [[size, -size], [-size, size * 0.6], [size * 0.4, size * 0.3]].map(([dx, dy], i) => ({ ...pose(x, y, z, tilt, dx, dy), offset: t(when + i * 0.04) }));
+      const back = 'cubic-bezier(.6,0,.3,1)', push = 'cubic-bezier(.2,.9,.25,1)';
+      if (gold) {
+        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.45, 2, 0.12, 0.8), { ...pose(cx, cy, 1.5, 1.5), offset: t(IGNITE), easing: push },
+          { ...pose(cx, cy, 2.15, 6), offset: t(IGNITE + 0.3) }, { ...pose(cx, cy, 2.2, -4), offset: t(IGNITE + 1) }, { ...pose(cx, cy, 2.2, -6), offset: outAt, easing: back }, home]);
+      } else if (mate) {
+        // Following the piece in, then both it and the king (from further back the further apart they
+        // are), then the king
+        const [kc, kr] = at(what.king), kx = kc + 0.5, ky = kr + 0.5;
+        const mx = (cx + kx) / 2, my = (cy + ky) / 2, z = clamp(8 / (Math.max(Math.abs(kx - cx), Math.abs(ky - cy)) + 2.5), 1.12, 1.9);
+        run(cam, [{ ...home, easing: 'ease-in-out' }, { ...pose((fromCol + 0.5 + cx) / 2, (fromRow + 0.5 + cy) / 2, 1.3, -4), offset: t(LAND * 0.5), easing: 'ease-in' },
+          ...jolt(mx, my, z, 6, LAND, 1.4), { ...pose(mx, my, z * 1.04, -5), offset: t(CHAINS[0]) }, { ...pose(mx, my, z * 1.08, 5), offset: t(CRACK), easing: 'ease-in' },
+          { ...pose((mx + kx) / 2, (my + ky) / 2, z * 1.25, 2), offset: t(SHATTER - 0.02) }, ...jolt(mx, my, z * 1.1, 4, SHATTER + 0.03, 2), { ...pose(mx, my, z, 3), offset: outAt, easing: back }, home]);
+      } else {
+        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.25, -3, 0.2, 0.25), { ...pose(cx, cy, 1.3, -1.5), offset: outAt, easing: back }, home]);
+      }
+    }
+
+    // The fire, sparks and rings, in squares (0 to 8 across)
+    const wide = 8 + 2 * PAD;
+    const px = Math.min(2200, Math.round((size * wide / 8) * Math.min(2, devicePixelRatio || 1) * (camera && what.style !== 'blue' ? 1.4 : 1)));
+    canvas.width = canvas.height = over.width = over.height = px;
+    const g = canvas.getContext('2d'), o = over.getContext('2d');
+    const sparks = Array.from({ length: calm ? 0 : look.sparks }, () => {
+      const a = Math.random() * Math.PI * 2, v = 1 + Math.random() * 5;
+      return { x: cx + Math.cos(a) * 0.45, y: cy + Math.sin(a) * 0.45, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.6, size: 0.007 + Math.random() * 0.02, life: 0.5 + Math.random() * 1.2, born: (mate ? LAND : gold ? IGNITE + 0.2 : 0) + Math.random() * 0.3 };
+    });
+    const flames = Array.from({ length: 4 * 16 }, () => [Math.random() * 6.3, 7 + Math.random() * 16, Math.random()]);
+    const lit = marked.map(t => at(t.square));
+    // The mated king: his cracks (each a jagged line down him) and the pieces he breaks into
+    const [kx, ky] = lit.length ? [lit[0][0] + 0.5, lit[0][1] + 0.5] : [0, 0];
+    const cracks = [[0, -0.36, 0.02, 0.36], [0.02, -0.05, 0.3, 0.12], [-0.03, 0.02, -0.28, -0.08]].map(([x1, y1, x2, y2]) =>
+      Array.from({ length: 8 }, (_, i) => { const p = i / 7, j = i % 7 ? (Math.random() - 0.5) * 0.13 : 0; return [kx + x1 + (x2 - x1) * p + (Math.abs(y2 - y1) > 0.4 ? j : 0), ky + y1 + (y2 - y1) * p + (Math.abs(y2 - y1) > 0.4 ? 0 : j)]; }));
+    const shards = Array.from({ length: mate ? 26 : 0 }, () => {
+      const a = Math.random() * Math.PI * 2, v = 2 + Math.random() * 5;
+      return { x: kx + (Math.random() - 0.5) * 0.5, y: ky + (Math.random() - 0.5) * 0.6, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, spin: (Math.random() - 0.5) * 16, corners: Array.from({ length: 3 + (Math.random() * 2 | 0) }, (_, i) => [i * 1.7, 0.05 + Math.random() * 0.11]) };
+    });
+    const flashes = calm ? [] : mate ? [[LAND, 0.55], [SHATTER, 0.9]] : gold ? [[0.06, 0.4], [IGNITE + 0.3, 0.25]] : [[0.06, 0.22]];
+    const rings = mate ? [[LAND, 2.6], [LAND + 0.12, 1.8]] : gold ? [[0.1, 1.6], [IGNITE + 0.3, 2.4], [IGNITE + 1, 1.8]] : [[0.05, 2.6], [0.2, 1.8]];
+    const began = performance.now();
+
+    // Whether a chain from that way would lie across the mating piece
+    const crosses = (dx, dy) => { const x = cx - kx, y = cy - ky, d = Math.hypot(x, y); return d < 4.5 && (x * dx + y * dy) / (d * Math.hypot(dx, dy)) > 0.85; };
+
+    // A gold chain from (x1, y1) to (x2, y2), out as far as p: links seen flat and edge-on by turns
+    function chain(x1, y1, x2, y2, p) {
+      const len = Math.hypot(x2 - x1, y2 - y1), angle = Math.atan2(y2 - y1, x2 - x1), step = 0.2;
+      for (const [color, more] of [['#4a2c06', 0.035], ['#e9a92f', 0], ['#ffe39a', -0.03]]) {
+        o.strokeStyle = color;
+        for (let i = 0, d = 0; d < len * p; i++, d += step) {
+          o.save();
+          o.translate(x1 + Math.cos(angle) * d, y1 + Math.sin(angle) * d + Math.sin((d / len) * Math.PI) * 0.12);
+          o.rotate(angle);
+          o.lineWidth = Math.max(0.012, (i % 2 ? 0.06 : 0.045) + more);
+          o.beginPath();
+          if (i % 2) { o.moveTo(-0.12, 0); o.lineTo(0.12, 0); } else o.ellipse(0, 0, 0.15, 0.085, 0, 0, 7);
+          o.stroke();
+          o.restore();
+        }
+      }
+    }
+    // In front of the pieces: the chains, the cracks, the shatter, and the flashes
+    function drawOver(s, k) {
+      o.setTransform(k, 0, 0, k, PAD * k, PAD * k);
+      o.clearRect(-PAD, -PAD, wide, wide);
+      if (mate && s < SHATTER) {
+        CORNERS.forEach(([dx, dy], i) => {
+          if (crosses(dx, dy)) return;
+          const p = ease((s - CHAINS[i]) / 0.16);
+          if (p > 0) chain(kx + dx * 4, ky + dy * 4, kx + dx * 0.27, ky + dy * 0.27, p);
+        });
+        if (s > CRACK) {
+          o.shadowColor = 'rgba(255,120,20,1)'; o.shadowBlur = k * 0.15; o.lineJoin = 'round';
+          cracks.forEach((line, i) => {
+            const n = Math.ceil(ease((s - CRACK - i * 0.12) / 0.35) * (line.length - 1));
+            if (n < 1) return;
+            o.beginPath(); line.slice(0, n + 1).forEach(([x, y], j) => (j ? o.lineTo(x, y) : o.moveTo(x, y)));
+            o.strokeStyle = '#ff8a2a'; o.lineWidth = 0.05; o.stroke();
+            o.strokeStyle = '#fff3c4'; o.lineWidth = 0.018; o.stroke();
+          });
+          o.shadowBlur = 0;
+        }
+      }
+      if (mate && s >= SHATTER) {
+        const age = s - SHATTER, drag = (1 - Math.exp(-2.5 * age)) / 2.5, p = clamp(age / 0.8, 0, 1);
+        o.strokeStyle = `rgba(255,110,50,${1 - p})`; o.lineWidth = 0.13 * (1 - p) + 0.02;
+        o.beginPath(); o.arc(kx, ky, 0.3 + 3.6 * ease(p), 0, 7); o.stroke();
+        for (const h of shards) {
+          o.save();
+          o.translate(h.x + h.vx * drag, h.y + h.vy * drag + 1.2 * age * age);
+          o.rotate(h.spin * age);
+          o.beginPath(); h.corners.forEach(([a, d], j) => (j ? o.lineTo(Math.cos(a) * d, Math.sin(a) * d) : o.moveTo(Math.cos(a) * d, Math.sin(a) * d))); o.closePath();
+          o.fillStyle = what.color === 'w' ? '#17130f' : '#f5f1ea'; o.fill();
+          o.strokeStyle = `rgba(255,150,60,${clamp(1 - age, 0, 1)})`; o.lineWidth = 0.025; o.stroke();
+          o.restore();
+        }
+      }
+      for (const [when, bright] of flashes) {
+        const age = s - when;
+        if (age < 0 || age > 0.28) continue;
+        const a = bright * (1 - age / 0.28), [x, y] = when === SHATTER ? [kx, ky] : [cx, cy];
+        const light = o.createRadialGradient(x, y, 0.2, x, y, 7);
+        light.addColorStop(0, `rgba(255,252,235,${a})`); light.addColorStop(1, `rgba(255,235,200,${a * 0.35})`);
+        o.fillStyle = light;
+        o.fillRect(-PAD, -PAD, wide, wide);
+      }
+    }
+
+
+    function draw() {
+      if (!now) return;
+      const s = (performance.now() - began) / 1000;
+      const k = px / wide;
+      g.setTransform(k, 0, 0, k, PAD * k, PAD * k);
+      g.clearRect(-PAD, -PAD, wide, wide);
+      // How far a gold square has caught fire
+      const fire = gold && !calm ? clamp((s - IGNITE) / 0.25, 0, 1) : 1, first = FIRST[what.kind];
+      const hot = first && fire < 0.5 ? first[0] : look.hot;
+      // Threatened pieces' squares; a mated king's whole neighbourhood
+      const pulse = 0.55 + 0.2 * Math.sin(s * 11);
+      g.globalAlpha = mate ? clamp((s - LAND * 0.5) / 0.3, 0, 1) : gold ? 1 - fire : 1;   // the threatened fade as gold ignites
+      for (const [c, r] of lit) {
+        const reach = what.style === 'mate' ? 1 : 0;
+        for (let x = c - reach; x <= c + reach; x++) for (let y = r - reach; y <= r + reach; y++) {
+          if (x < 0 || y < 0 || x > 7 || y > 7) continue;
+          const his = x === c && y === r;
+          g.fillStyle = his && reach ? '#e3202e' : `rgba(255,30,40,${his ? pulse + 0.2 : 0.4})`;   // his own is solid: the board's king is under it
+          g.fillRect(x, y, 1, 1);
+        }
+      }
+      g.globalAlpha = 1;
+      g.fillStyle = mate ? '#a5cf3c' : `rgba(${hot},0.5)`;
+      if (!gold || fire < 1) { g.globalAlpha = gold ? 1 - fire : 1; g.fillRect(fromCol, fromRow, 1, 1); g.globalAlpha = 1; }
+      // Light spilling from the square
+      g.globalCompositeOperation = 'lighter';
+      const glow = g.createRadialGradient(cx, cy, 0.3, cx, cy, 2.4);
+      glow.addColorStop(0, `rgba(${hot},0.6)`);
+      glow.addColorStop(1, `rgba(${hot},0)`);
+      g.fillStyle = glow;
+      g.fillRect(-PAD, -PAD, wide, wide);
+      // Shock rings, and rays on a mate
+      for (const [delay, reach] of rings) {
+        const p = (s - delay) / 0.75;
+        if (calm || p <= 0 || p >= 1) continue;
+        g.strokeStyle = `rgba(${look.core},${(1 - p) * 0.75})`;
+        g.lineWidth = 0.07 * (1 - p) + 0.01;
+        g.beginPath(); g.arc(cx, cy, 0.5 + reach * (1 - (1 - p) ** 3), 0, 7); g.stroke();
+      }
+      if (what.style === 'mate' && (calm || s > LAND)) {
+        g.strokeStyle = `rgba(${look.core},0.5)`;
+        g.lineWidth = 0.018;
+        g.beginPath();
+        for (let i = 0; i < 28; i++) {
+          const a = (i / 28) * Math.PI * 2 + s * 0.15, near = 0.72, far = 0.95 + 0.4 * Math.abs(Math.sin(i * 7.3 + s * 6));
+          g.moveTo(cx + Math.cos(a) * near, cy + Math.sin(a) * near);
+          g.lineTo(cx + Math.cos(a) * far, cy + Math.sin(a) * far);
+        }
+        g.stroke();
+      }
+      g.globalCompositeOperation = 'source-over';
+      // The square itself, its bright edge, and the flames licking off it
+      const fill = g.createRadialGradient(cx, cy, 0.05, cx, cy, 0.75);
+      fill.addColorStop(0, look.fill[0]); fill.addColorStop(1, look.fill[1]);
+      g.fillStyle = fill;
+      g.fillRect(col, row, 1, 1);
+      if (first && fire < 1) {
+        const cool = g.createRadialGradient(cx, cy, 0.05, cx, cy, 0.75);
+        cool.addColorStop(0, first[1]); cool.addColorStop(1, first[2]);
+        g.fillStyle = cool; g.globalAlpha = 1 - fire;
+        g.fillRect(col, row, 1, 1);
+        g.globalAlpha = 1;
+      }
+      g.shadowColor = `rgba(${hot},1)`;
+      g.shadowBlur = k * 0.25;
+      g.strokeStyle = `rgba(${look.core},0.95)`;
+      g.lineWidth = 0.035;
+      g.strokeRect(col, row, 1, 1);
+      if (gold && fire > 0) {
+        g.lineWidth = 0.022;
+        g.beginPath();
+        flames.forEach(([phase, speed, tall], i) => {
+          const side = i % 4, along = (Math.floor(i / 4) + 0.5) / 16;
+          const h = 0.02 + 0.2 * tall * fire * Math.abs(Math.sin(phase + s * speed)) * (side < 2 ? 1 : 0.35);
+          if (side === 0) { g.moveTo(col + along, row); g.lineTo(col + along, row - h); }
+          if (side === 1) { g.moveTo(col + along, row + 1); g.lineTo(col + along, row + 1 + h); }
+          if (side === 2) { g.moveTo(col, row + along); g.lineTo(col - h, row + along); }
+          if (side === 3) { g.moveTo(col + 1, row + along); g.lineTo(col + 1 + h, row + along); }
+        });
+        g.stroke();
+      }
+      g.shadowBlur = 0;
+      g.globalCompositeOperation = 'lighter';
+      for (const p of sparks) {
+        const age = s - p.born;
+        if (age < 0 || age > p.life) continue;
+        const drag = (1 - Math.exp(-3 * age)) / 3;   // quick at first, then drifting up
+        g.fillStyle = `rgba(${look.core},${(1 - age / p.life) * 0.95})`;
+        g.beginPath(); g.arc(p.x + p.vx * drag, p.y + p.vy * drag - 0.25 * age * age, p.size, 0, 7); g.fill();
+      }
+      g.globalCompositeOperation = 'source-over';
+      drawOver(s, k);
+      now.frame = requestAnimationFrame(draw);
+    }
+
+    return new Promise(done => {
+      now = { done, moves, camera, frame: 0, timer: setTimeout(stop, ms) };
+      draw();
+    });
+  }
+
+  return { play, stop, get playing() { return !!now; } };
+}

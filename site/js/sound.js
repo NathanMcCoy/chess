@@ -2,7 +2,8 @@
 // security policy needs no media-src). Browsers keep audio silent until the visitor first taps or
 // presses a key, so the first press switches it on; a move before that simply makes no sound.
 //
-//   play(name)   'move', 'capture', 'castle', 'check', 'promote', 'start', 'win', 'lose', 'end'
+//   play(name)   'move', 'capture', 'castle', 'check', 'promote', 'start', 'win', 'lose', 'end',
+//                and aura chess's 'aura-blue', 'aura-gold', 'aura-mate'
 //   volume(), setVolume(0-100)   kept in this browser; 50 unless changed, 0 is silent
 //   heard        the names played so far, newest last (the tests read it)
 const KEY = 'chess.volume.v1';
@@ -98,6 +99,33 @@ function tone(c, t, freq, { len = 0.5, gain = 0.08 } = {}) {
 }
 const notes = (c, t, list, step, opts) => list.forEach((f, i) => tone(c, t + i * step, f, opts));
 
+// Aura chess: a rush of air sweeping up, landing on a deep hit that falls away
+function rush(c, t, { len = 0.25, gain = 0.12 } = {}) {
+  const n = Math.ceil(c.sampleRate * len), buf = c.createBuffer(1, n, c.sampleRate), data = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) data[i] = Math.random() * 2 - 1;
+  const src = c.createBufferSource(), band = c.createBiquadFilter(), g = c.createGain();
+  src.buffer = buf;
+  band.type = 'bandpass'; band.Q.value = 1.2;
+  band.frequency.setValueAtTime(300, t);
+  band.frequency.exponentialRampToValueAtTime(4500, t + len);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(gain, t + len * 0.85);
+  g.gain.linearRampToValueAtTime(0, t + len);
+  src.connect(band).connect(g).connect(master);
+  src.start(t);
+}
+function hit(c, t, { from = 150, to = 42, len = 0.9, gain = 0.3 } = {}) {
+  const o = c.createOscillator(), g = c.createGain();
+  o.frequency.setValueAtTime(from, t);
+  o.frequency.exponentialRampToValueAtTime(to, t + len * 0.5);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(gain, t + 0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  o.connect(g).connect(master);
+  o.start(t);
+  o.stop(t + len + 0.02);
+}
+
 const SOUNDS = {
   move: (c, t) => knock(c, t),
   // A capture: the piece knocked off, then yours set down a little harder ("clack")
@@ -106,6 +134,18 @@ const SOUNDS = {
   castle: (c, t) => { knock(c, t); knock(c, t + 0.13, { pitch: 0.92 }); },
   check: (c, t) => { knock(c, t, { gain: 0.4 }); tone(c, t + 0.03, 1175, { len: 0.35, gain: 0.05 }); },
   promote: (c, t) => { knock(c, t); notes(c, t + 0.04, [784, 1047], 0.08, { len: 0.4, gain: 0.05 }); },
+  'aura-blue': (c, t) => { rush(c, t, { len: 0.16, gain: 0.06 }); notes(c, t + 0.14, [988, 1319], 0.07, { len: 0.5, gain: 0.05 }); },
+  'aura-gold': (c, t) => { hit(c, t + 0.06, { len: 0.4, gain: 0.18 }); rush(c, t + 0.35, { len: 0.4 }); hit(c, t + 0.75); notes(c, t + 0.75, [587, 880, 1175, 1760], 0.06, { len: 1, gain: 0.05 }); },
+  // In time with the animation (boards/aurafx.js): the landing, four chains, the cracks, the shatter
+  'aura-mate': (c, t) => {
+    rush(c, t, { len: 0.68 });
+    hit(c, t + 0.7);
+    for (const [i, at] of [1.05, 1.18, 1.31, 1.44].entries()) { knock(c, t + at + 0.1, { pitch: 2.6 + i * 0.2, gain: 0.22, click: 1 }); knock(c, t + at + 0.15, { pitch: 3.3, gain: 0.12, click: 1 }); }
+    for (const at of [1.95, 2.07, 2.19]) knock(c, t + at, { pitch: 1.7, gain: 0.25, click: 1.6, len: 0.4 });
+    rush(c, t + 2.3, { len: 0.34, gain: 0.16 });
+    hit(c, t + 2.65, { from: 190, to: 32, len: 1.3, gain: 0.42 });
+    rush(c, t + 2.66, { len: 0.12, gain: 0.25 });
+  },
   start: (c, t) => notes(c, t, [659, 988], 0.12, { len: 0.6 }),
   win: (c, t) => notes(c, t, [523, 659, 784], 0.11, { len: 0.8 }),
   lose: (c, t) => notes(c, t, [494, 392], 0.16, { len: 0.8 }),

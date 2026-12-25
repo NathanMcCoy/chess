@@ -45,8 +45,8 @@ export function handle(req, res, api) {
   // The path straight from the request line, without its ?query. (Not new URL(): it reads a path
   // starting with // as another host, so "//" became a 400.) file() keeps it inside site/.
   try { path = decodeURIComponent(req.url.split('?')[0]); } catch { return send(res, 400, 'text/plain', 'Bad request'); }
-  // Hexagonal chess is a mode of the same page (/hex, /hex?g=<id>, /hex#new ...)
-  if (path === '/hex' || path === '/hex/') path = '/index.html';
+  // The other modes are the same page (/hex, /hex?g=<id>, /hex#new ..., and /aura)
+  if (/^\/(hex|aura)\/?$/.test(path)) path = '/index.html';
   if (path === '/healthz') return send(res, 200, 'application/json', JSON.stringify({ ok: true }), { 'Cache-Control': 'no-store' });
   if (path.startsWith('/api/') && api) return api(req, res, path, new URLSearchParams(req.url.split('?')[1] || ''));
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
