@@ -189,6 +189,7 @@ function render() {
   $('auto-turn').checked = !!prefs.autoTurn;
   $('aura-replay-row').hidden = !(mode.square && over && moves.length && songs?.length);
   if (mode.square && over && !songs) findSongs();
+  if ($('aura-replay-row').hidden) $('aura-song').hidden = true;
   rematch.render();
   renderOnline();
   renderClocks();
@@ -330,7 +331,8 @@ async function auraMove(s) {
 // The aura replay: a finished game (any, not only one made with aura effects) played through to a song, at the
 // song's speed: its beat is found, and each move lands on one (beats.js). The songs are the files in the server's
 // songs folder (server/songs.mjs); with none there, there's no replay.
-let songs = null;   // [{ file, title }], once asked for
+let songs = null;   // [{ file, title, and maybe artist, url, license, licenseUrl }], once asked for
+let lastSong = null;
 const heardSongs = new Map();   // file -> a promise of { buffer, song, pace }
 async function findSongs() {
   songs = [];
@@ -361,6 +363,17 @@ const rateFor = (size, beat) => ({ small: Math.max(1, 0.8 / beat), blue: 1.5 / (
 const replaying = { on: false, run: 0, cue: null, player: null, log: [] };
 globalThis.chessReplay = replaying.log;   // for the tests: each move, its beat, when, and how late it was shown (ms)
 const replayText = text => { $('aura-replay-row').querySelector('span').textContent = text || 'Aura replay: watch the game to music'; };
+// The song and who made it, which most of their licences ask for: it stays up until you leave the game
+function creditSong({ title, artist, url, license, licenseUrl }) {
+  const link = (text, to) => {
+    if (!/^https:\/\//.test(to || '')) return text;
+    const a = document.createElement('a');
+    Object.assign(a, { href: to, target: '_blank', rel: 'noopener', textContent: text });
+    return a;
+  };
+  $('aura-song').replaceChildren('Song: ', link(title, url), ...(artist ? [` by ${artist}`] : []), ...(license ? [' (', link(license, licenseUrl), ')'] : []));
+  $('aura-song').hidden = false;
+}
 async function startReplay() {
   if (!mode.square || !result || !moves.length || replaying.on || !songs?.length) return;
   const mine = ++replaying.run, still = () => mine === replaying.run;
@@ -380,7 +393,8 @@ async function startReplay() {
     for (let n = first + 1; n <= line.length && still(); n++) verdicts.set(n, await auraVerdict(line.slice(0, n), states.slice(0, n + 1)).catch(() => undefined));
   })();
   let track;
-  try { track = await hearSong(songs[Math.floor(Math.random() * songs.length)]); } catch (e) {
+  const others = songs.length > 1 ? songs.filter(s => s !== lastSong) : songs, chosen = lastSong = others[Math.floor(Math.random() * others.length)];
+  try { track = await hearSong(chosen); } catch (e) {
     if (still()) { stopReplay(); replayText(`Aura replay: that song wouldn’t play (${e.message || e})`); }
     return;
   }
@@ -389,6 +403,7 @@ async function startReplay() {
   if (sound && sound.ctx.state !== 'running') await Promise.race([sound.ctx.resume().catch(() => {}), wait(400)]);
   if (!still()) return;
   replayText();
+  creditSong(chosen);
   const { song, pace } = track;
   const sizeOf = n => { const what = verdicts.get(n); return !what ? 'none' : small(what) ? 'small' : what.style; };
   const from = pace.begin(line.slice(first).map((_, i) => sizeOf(first + i + 1)));

@@ -15,23 +15,29 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const mean = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 
 export function listen(samples, rate) {
-  // How loud the lows and the highs are, every hundredth of a second, and where either jumps (a hit)
+  // How loud each range of pitch is, every hundredth of a second, and where any of them jumps (a hit). Each
+  // range counts the same: in a swung song the bass alone can put the beat on the note between
   const hop = Math.round(rate * HOP), step = hop / rate, n = Math.floor(samples.length / hop);
-  const lows = new Float32Array(n), highs = new Float32Array(n), all = new Float32Array(n);
-  const k = 1 - Math.exp((-2 * Math.PI * 150) / rate);
-  let a = 0, b = 0;
+  const EDGES = [150, 800, 3000], ranges = [0, 1, 2, 3].map(() => new Float32Array(n)), all = new Float32Array(n), lows = ranges[0];
+  const ks = EDGES.map(f => 1 - Math.exp((-2 * Math.PI * f) / rate));
+  let a = 0, b = 0, c = 0, a2 = 0;
   for (let i = 0; i < n; i++) {
-    let low = 0, high = 0, sum = 0;
+    let r0 = 0, r1 = 0, r2 = 0, r3 = 0, sum = 0;
     for (let j = i * hop, end = j + hop; j < end; j++) {
       const v = samples[j];
-      a += k * (v - a); b += k * (a - b);
-      low += b * b; high += (v - a) ** 2; sum += v * v;
+      a += ks[0] * (v - a); a2 += ks[0] * (a - a2); b += ks[1] * (v - b); c += ks[2] * (v - c);
+      r0 += a2 * a2; r1 += (b - a) ** 2; r2 += (c - b) ** 2; r3 += (v - c) ** 2; sum += v * v;
     }
-    lows[i] = low / hop; highs[i] = high / hop; all[i] = sum / hop;
+    ranges[0][i] = r0 / hop; ranges[1][i] = r1 / hop; ranges[2][i] = r2 / hop; ranges[3][i] = r3 / hop; all[i] = sum / hop;
   }
   const loud = mean(all) || 1e-9;
-  const jump = (e, i) => Math.max(0, Math.log1p((e[i] / loud) * 30) - Math.log1p((e[Math.max(0, i - 1)] / loud) * 30));
-  const raw = Float32Array.from({ length: n }, (_, i) => jump(lows, i) * 1.5 + jump(highs, i));
+  const jumps = ranges.map(e => {
+    const own = mean(e) + loud * 1e-4, js = Float32Array.from(e, (v, i) => Math.max(0, Math.log1p((v / own) * 10) - Math.log1p((e[Math.max(0, i - 1)] / own) * 10)));
+    const usual = mean(js) || 1;
+    return js.map(v => v / usual);
+  });
+  const jump = (_, i) => jumps[0][i];   // (of the lows)
+  const raw = Float32Array.from({ length: n }, (_, i) => jumps.reduce((s, js) => s + Math.min(js[i], 12), 0) / 4);
   const hits = raw.map((v, i) => v * 0.5 + ((raw[i - 1] || 0) + (raw[i + 1] || 0)) * 0.25);
   const hitAt = t => { const x = t / step, i = Math.floor(x); return i < 0 || i + 1 >= n ? 0 : hits[i] + (hits[i + 1] - hits[i]) * (x - i); };
   const length = n * step;
