@@ -93,13 +93,16 @@ test('songs for the aura replay: only the audio files in the data folder’s son
   mkdirSync(join(dir, 'songs'));
   writeFileSync(join(dir, 'songs', 'A é #1.mp3'), 'abc');
   writeFileSync(join(dir, 'songs', 'notes.txt'), 'no');
+  writeFileSync(join(dir, 'songs', 'B.mp3'), 'b');
+  const made = { title: 'Bee', artist: 'Someone', url: 'https://example.com/b', license: 'CC BY 3.0', licenseUrl: 'https://creativecommons.org/licenses/by/3.0/' };
+  writeFileSync(join(dir, 'songs', 'songs.json'), JSON.stringify({ 'B.mp3': { ...made, file: '../chess.db' }, 'gone.mp3': made }));
   const own = await start({ port: 0, host: '127.0.0.1', dataDir: dir }), at = `http://127.0.0.1:${own.address().port}`;
   try {
-    assert.deepEqual(await (await fetch(`${at}/api/songs`)).json(), { songs: [{ file: 'A é #1.mp3', title: 'A é #1' }] });
+    assert.deepEqual(await (await fetch(`${at}/api/songs`)).json(), { songs: [{ file: 'A é #1.mp3', title: 'A é #1' }, { ...made, file: 'B.mp3' }] });
     const r = await fetch(`${at}/songs/${encodeURIComponent('A é #1.mp3')}`);
     assert.deepEqual([r.status, r.headers.get('content-type'), await r.text()], [200, 'audio/mpeg', 'abc']);
     assert.equal((await fetch(`${at}/songs/${encodeURIComponent('A é #1.mp3')}`, { headers: { 'If-None-Match': r.headers.get('etag') } })).status, 304);
-    for (const bad of ['notes.txt', 'none.mp3', '..%2fchess.db', '%2e%2e%2fchess.db', '']) assert.equal((await fetch(`${at}/songs/${bad}`)).status, 404, bad);
+    for (const bad of ['notes.txt', 'songs.json', 'none.mp3', '..%2fchess.db', '%2e%2e%2fchess.db', '']) assert.equal((await fetch(`${at}/songs/${bad}`)).status, 404, bad);
   } finally { await new Promise(ok => { own.close(ok); own.closeAllConnections(); }); rmSync(dir, { recursive: true, force: true }); }
   assert.deepEqual(await (await fetch(`${base}/api/songs`)).json(), { songs: [] }, 'and with no data folder, none');
 });

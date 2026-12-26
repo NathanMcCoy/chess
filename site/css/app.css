@@ -644,3 +644,7 @@ body[data-view="home"] .top .menu { visibility: hidden; }
 .aura-layer.book .aura-badge {
   background: #a87a4a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M11 7C9 5.6 7 5.2 4.500 5.200V17c2.500 0 4.500.4 6.500 1.800zM13 7c2-1.400 4-1.800 6.500-1.800V17c-2.500 0-4.500.4-6.500 1.800z'/%3E%3C/svg%3E") center / 78% no-repeat;
 }
+
+/* The aura replay's song, and who made it */
+.aura-song { margin: 4px 0 0; font-size: 0.85rem; opacity: 0.85; overflow-wrap: anywhere; }
+.aura-song a { color: inherit; }

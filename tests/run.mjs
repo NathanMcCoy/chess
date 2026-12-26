@@ -1553,6 +1553,8 @@ async function auraFlow(page, who, { touch }) {
   await screenshot(page, `${SHOTS}${who}-replay.png`);
   const log = await page.evaluate(() => chessReplay.map(m => ({ ...m })));
   check(who, log.map(m => m.ply).join() === '1,2,3,4,5,6,7' && log.at(-1).kind === 'mate', 'the aura replay plays the whole game, to the mate', JSON.stringify(log));
+  const credit = page.locator('#aura-song');
+  check(who, (await credit.innerText()) === 'Song: Tune by Nobody (CC BY 3.0)' && await credit.locator('a[href="https://creativecommons.org/licenses/by/3.0/"]').count() === 1 && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the song and who made it are named, with its licence', await credit.innerText());
   const beatLong = 60 / 112;   // the test tune's: the moves go at its speed, not the tune at theirs
   const offBeat = log.map(m => { const x = (m.at - 0.2) / beatLong; return Math.abs(x - Math.round(x)) * beatLong; });
   check(who, Math.max(...offBeat) < 0.03, 'at the song’s own speed', offBeat.map(v => v.toFixed(3)).join());
@@ -1639,7 +1641,7 @@ const started = Date.now();
 const remote = process.env.SITE_URL || (process.argv.includes('--live') ? 'https://chess.pacificfish.ca' : null);
 // Games need a data folder: a throwaway one, removed at the end
 const dataDir = remote ? null : mkdtempSync(join(tmpdir(), 'chess-browser-'));
-if (!remote) { mkdirSync(join(dataDir, 'songs')); writeFileSync(join(dataDir, 'songs', 'Test tune.wav'), toWav(makeTune({ bpm: 112, seconds: 45, drop: 24, start: 0.2 }))); }   // (for the aura replay)
+if (!remote) { mkdirSync(join(dataDir, 'songs')); writeFileSync(join(dataDir, 'songs', 'Test tune.wav'), toWav(makeTune({ bpm: 112, seconds: 45, drop: 24, start: 0.2 }))); writeFileSync(join(dataDir, 'songs', 'songs.json'), JSON.stringify({ 'Test tune.wav': { title: 'Tune', artist: 'Nobody', url: 'https://example.com/tune', license: 'CC BY 3.0', licenseUrl: 'https://creativecommons.org/licenses/by/3.0/' } })); }   // (for the aura replay)
 const server = remote ? null : await start({ port: 0, host: '127.0.0.1', dataDir, startFrom: true });
 const BASE = remote ? remote.replace(/\/$/, '') : `http://127.0.0.1:${server.address().port}`;
 console.log(`Testing ${BASE}`);

@@ -1,5 +1,6 @@
 // The aura replay's songs: whatever audio files are in the data folder's songs/ (DATA_DIR/songs), not part
-// of the site's code. GET /api/songs lists them, GET /songs/<file> plays one.
+// of the site's code. GET /api/songs lists them, GET /songs/<file> plays one. A songs.json beside them can say who
+// made each, for the page to show: { "<file>": { title, artist, url, license, licenseUrl } }
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 
@@ -11,7 +12,9 @@ export function makeSongs(dir) {
     if (!dir) return [];
     try {
       const files = (await readdir(dir, { withFileTypes: true })).filter(f => f.isFile() && TYPES[extname(f.name).toLowerCase()]);
-      return files.map(f => ({ file: f.name, title: f.name.slice(0, -extname(f.name).length) })).sort((a, b) => a.title.localeCompare(b.title));
+      let about = {};
+      try { about = JSON.parse(await readFile(join(dir, 'songs.json'), 'utf8')) || {}; } catch { /* none, or not readable: just their names */ }
+      return files.map(f => ({ title: f.name.slice(0, -extname(f.name).length), ...about[f.name], file: f.name })).sort((a, b) => String(a.title).localeCompare(String(b.title)));
     } catch { return []; }   // no such folder: no songs
   }
   return {
