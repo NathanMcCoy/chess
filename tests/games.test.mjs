@@ -441,7 +441,7 @@ test('a rematch: offered once the game is over, with new settings, for the other
   // Both players see it on the finished game, with the side the other would play
   for (const seat of [w, b]) {
     const offer = games.get(id, seat).rematch;
-    assert.deepEqual({ ...offer, times: undefined }, { id: r.id, variant: 'hex', by: 'w', status: 'waiting', reason: null, side: 'w', times: undefined });
+    assert.deepEqual({ ...offer, times: undefined }, { id: r.id, variant: 'hex', aura: false, by: 'w', status: 'waiting', reason: null, side: 'w', times: undefined });
     assert.equal(offer.times.w.base, 180_000);
   }
   const fresh = games.get(r.id, r.seat);
@@ -516,7 +516,37 @@ test('schema step 6: the accounts go, and old games keep their players’ names'
     { id: 'guests', w_name: 'Guest', b_name: 'Guest', ended: null, active: 9, moves: '["e2e4"]' },
     { id: 'withacct', w_name: 'Nathan', b_name: 'Guest', ended: 9, active: 9, moves: '["e2e4"]' },
   ]);
-  assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 7);
+  assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 8);
+});
+
+test('schema step 8: a game of aura chess becomes a chess game with aura effects', () => {
+  const path = join(dir, 'old-aura');
+  const db = openDb(path, { upTo: 7 });
+  const start = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', t = Date.now();
+  for (const v of ['aura', 'chess', 'hex']) db.prepare(`INSERT INTO games (id, variant, start, moves, status, w_name, b_name, w_base, w_inc, b_base, b_inc, w_left, b_left, created, updated, active)
+      VALUES (?, ?, ?, '["e2e4"]', 'playing', 'Ann', 'Bob', 0, 0, 0, 0, 0, 0, ?, ?, ?)`).run(v, v, start, t, t, t);
+  db.close();
+  const upgraded = openDb(path);
+  dbs.push(upgraded);
+  assert.deepEqual(upgraded.prepare('SELECT id, variant, aura FROM games ORDER BY id').all().map(r => ({ ...r })),
+    [{ id: 'aura', variant: 'chess', aura: 1 }, { id: 'chess', variant: 'chess', aura: 0 }, { id: 'hex', variant: 'hex', aura: 0 }]);
+});
+
+test('aura effects: chosen with a chess game, seen by all, kept for its rematch; never in hexagonal chess', () => {
+  const { games } = setup();
+  const g = games.create({ color: 'w', times: TEN_FIVE, aura: true, name: 'Ann' });
+  assert.equal(games.lobby().open[0].aura, true);
+  const j = games.join(g.id, null, 'Bob');
+  assert.equal(games.get(g.id).aura, true);
+  games.resign(g.id, g.seat);
+  assert.equal(games.past().games[0].aura, true);
+  const again = games.rematch(g.id, j.seat, { variant: 'chess', color: 'w', times: TEN_FIVE, aura: true, name: 'Bob' });
+  assert.equal(games.get(again.id).aura, true);
+  assert.equal(games.get(g.id).rematch.aura, true);
+  assert.equal(games.get(games.create({ against: 'local', name: 'Ann' }).id).aura, false);
+  assert.equal(games.get(games.create({ variant: 'hex', against: 'local', aura: true, name: 'Ann' }).id).aura, false);
+  const old = games.get(games.create({ variant: 'aura', against: 'local', name: 'Ann' }).id);   // from a page opened before the change
+  assert.deepEqual([old.variant, old.aura], ['chess', true]);
 });
 
 test('hexagonal chess against its own bot: levels 1 to 3, named for it, kept like a Stockfish game', () => {

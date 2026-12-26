@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { HEADERS } from './headers.mjs';
 import { makeApi } from './api.mjs';
 import { openDb } from './db.mjs';
+import { makeSongs } from './songs.mjs';
 
 const SITE = fileURLToPath(new URL('../site/', import.meta.url));
 const TYPES = {
@@ -40,16 +41,28 @@ async function file(req, res, path) {
   }
 }
 
-export function handle(req, res, api) {
+// A song for the aura replay (songs.mjs), from the data folder
+async function song(req, res, songs, name) {
+  const found = await songs.read(name);
+  if (!found) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
+  if (req.headers['if-none-match'] === found.tag) return send(res, 304, found.type, undefined, { ETag: found.tag });
+  return send(res, 200, found.type, req.method === 'HEAD' ? undefined : await found.body(), { ETag: found.tag, 'Content-Length': found.size });
+}
+
+export function handle(req, res, api, songs) {
   let path;
   // The path straight from the request line, without its ?query. (Not new URL(): it reads a path
   // starting with // as another host, so "//" became a 400.) file() keeps it inside site/.
   try { path = decodeURIComponent(req.url.split('?')[0]); } catch { return send(res, 400, 'text/plain', 'Bad request'); }
-  // The other modes are the same page (/hex, /hex?g=<id>, /hex#new ..., and /aura)
+  // The other modes are the same page (/hex, /hex?g=<id>, /hex#new ...); /aura was one until aura
+  // became an option in chess, and the page sends its links on
   if (/^\/(hex|aura)\/?$/.test(path)) path = '/index.html';
   if (path === '/healthz') return send(res, 200, 'application/json', JSON.stringify({ ok: true }), { 'Cache-Control': 'no-store' });
+  const reading = req.method === 'GET' || req.method === 'HEAD';
+  if (songs && reading && path === '/api/songs') return songs.list().then(list => send(res, 200, 'application/json', JSON.stringify({ songs: list }), { 'Cache-Control': 'no-store' }));
+  if (songs && reading && path.startsWith('/songs/')) return song(req, res, songs, path.slice(7));
   if (path.startsWith('/api/') && api) return api(req, res, path, new URLSearchParams(req.url.split('?')[1] || ''));
-  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
+  if (!reading) return send(res, 405, 'text/plain', 'Method not allowed', { Allow: 'GET, HEAD' });
   return file(req, res, path);
 }
 
@@ -58,9 +71,9 @@ export function handle(req, res, api) {
 // (the browser tests set up hex positions so; the site itself never does).
 export function start({ port = 3000, host = '0.0.0.0', dataDir = null, startFrom = false } = {}) {
   const db = dataDir ? openDb(dataDir) : null;
-  const api = makeApi({ db, startFrom });
+  const api = makeApi({ db, startFrom }), songs = makeSongs(dataDir && join(dataDir, 'songs'));
   const server = createServer((req, res) => {
-    Promise.resolve(handle(req, res, api)).catch(() => { if (!res.headersSent) send(res, 500, 'text/plain', 'Something went wrong'); });
+    Promise.resolve(handle(req, res, api, songs)).catch(() => { if (!res.headersSent) send(res, 500, 'text/plain', 'Something went wrong'); });
   });
   server.on('close', () => { api.stop(); db?.close(); });   // timers and open game streams first
   return new Promise(ok => server.listen(port, host, () => ok(server)));

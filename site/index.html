@@ -109,6 +109,9 @@
       <div id="ng-eval-row" hidden>
         <label class="switch"><input type="checkbox" id="ng-eval"><span>Show the evaluation bar while playing</span></label>
       </div>
+      <div id="ng-aura-row">
+        <label class="switch"><input type="checkbox" id="ng-aura"><span>Aura effects: great moves, sacrifices and checkmates are animated</span></label>
+      </div>
       <p id="ng-error" class="acc-error" role="alert"></p>
       <button type="submit" id="ng-start" class="primary big">Start</button>
     </form>
@@ -153,7 +156,7 @@
       <div class="player" id="top-player"><span class="name"></span><span class="taken"></span><span class="clock" hidden></span></div>
       <div class="board-box">
         <div id="evalbar" class="evalbar" hidden aria-label="Evaluation"><div class="fill"></div><span class="score"></span></div>
-        <!-- The stage and camera are for aura chess's animations (js/boards/aurafx.js) -->
+        <!-- The stage and camera are for aura effects (js/boards/aurafx.js) -->
         <div id="aura-stage" class="aura-stage"><div class="aura-cam"><div id="board" class="board"></div></div></div>
         <div id="hexboard" hidden></div>
         <div id="gameover" class="gameover" hidden>
@@ -216,6 +219,8 @@
         <button type="button" id="next" aria-label="Next move" title="Next move (→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l11-7z"/></svg></button>
         <button type="button" id="last" aria-label="Latest move" title="Latest move (End)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
       </div>
+
+      <label class="switch" id="aura-replay-row" hidden><input type="checkbox" id="aura-replay"><span>Aura replay: watch the game to music</span></label>
 
       <section id="review" class="review" hidden aria-label="Game review">
         <div class="rv-head">
@@ -280,8 +285,8 @@
         <legend>Game</legend>
         <label><input type="radio" name="fr-variant" value="chess" checked> Chess</label>
         <label><input type="radio" name="fr-variant" value="hex"> Hexagonal chess</label>
-        <label><input type="radio" name="fr-variant" value="aura"> Aura chess</label>
       </fieldset>
+      <label class="fr-same" id="fr-aura-row"><input type="checkbox" id="fr-aura"> Aura effects: great moves are animated</label>
       <fieldset class="sides">
         <legend>You play</legend>
         <label><input type="radio" name="fr-side" value="random" checked> Random</label>

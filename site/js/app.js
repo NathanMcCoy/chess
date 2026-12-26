@@ -1,4 +1,4 @@
-// The chess page, for every game mode (square chess at /, hexagonal at /hex, aura chess at /aura): four
+// The chess page, for every game mode (square chess at /, hexagonal at /hex): four
 // places to go (New game, Live games, Past games, and the game mode), and the game itself. Every
 // game is kept by the server (online.js talks to it): against a person, against the bot, or two
 // players on one device. The bot (Stockfish for chess, the site's own for hex) runs in this browser
@@ -16,8 +16,10 @@ import {
 import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
 import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
-import { play, heard, volume, setVolume } from './sound.js';
-import { judge } from './aura.js';
+import { play, heard, volume, setVolume, audio } from './sound.js';
+import { judge, readBook, small } from './aura.js';
+import { lookOf } from './boards/aurasigns.js';
+import { listen, paceFor, SIZES, LEAD } from './beats.js';
 import { auraFx } from './boards/aurafx.js';
 
 const $ = id => document.getElementById(id);
@@ -63,7 +65,7 @@ let outbox = Promise.resolve();
 let clockTimer = null, presenceTimer = null;
 
 // Each board's engines, made when first needed: the bot you play, the review's, the top lines', the
-// bar's, aura chess's (chess and aura chess share a board, so they share Stockfish too)
+// bar's, aura effects'
 const engines = {};
 function engineFor(job) {
   const all = (engines[mode.boardId] ||= {});
@@ -163,8 +165,8 @@ function render() {
     color: free ? turn : yourGame ? mine : undefined,
     dests: free || yourTurn ? destsOf(s.state) : {},
   });
-  if (mode.aura) auraWatch(s);
-  sounds(s);
+  if (auraOn()) auraWatch(s);
+  if (!replaying.on) sounds(s);   // (the replay puts them on the beat itself)
   renderMoves(s);
   renderStatus(s);
   renderCard(s.live);
@@ -185,6 +187,8 @@ function render() {
   $('download').disabled = moves.length === 0;
   $('auto-turn-row').hidden = !(isLocal() && cur.you) || reviewing;
   $('auto-turn').checked = !!prefs.autoTurn;
+  $('aura-replay-row').hidden = !(mode.square && over && moves.length && songs?.length);
+  if (mode.square && over && !songs) findSongs();
   rematch.render();
   renderOnline();
   renderClocks();
@@ -208,7 +212,7 @@ function sounds(s) {
   else if (was.status === 'waiting' && now.status === 'playing') play('start');
   if (result && !was.over && s.live && result.score !== '*') {
     const you = isLocal() ? null : cur.you;
-    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', aura.mating ? 3.2 : 0.25);   // aura chess: after the mate's animation
+    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', aura.mating ? 3.8 : 0.25);   // aura effects: after the mate's animation
   }
 }
 function moveSound(line) {
@@ -222,7 +226,8 @@ function moveSound(line) {
 }
 globalThis.chessSounds = heard;   // for the tests
 
-// Aura chess: a really good or cool move, just played (or stepped forward to), is animated. An engine
+// Aura effects, in a game made with them: a really good or cool move, just played (or stepped
+// forward to), is animated. An engine
 // of its own looks at each position as it comes up, while the player thinks, so by the time a move is
 // made only the position after it is left to look at.
 const AURA_LATE_MS = 3000;   // a verdict slower than this comes too late to be about the move
@@ -238,6 +243,11 @@ function auraLook(pos) {
   }
   return looks.get(pos.state);
 }
+// The opening book, fetched the first time it's needed (without it, no book moves)
+let bookLoad = null;
+const auraBook = () => (bookLoad ||= fetch('/data/book.json').then(r => r.json()).then(readBook).catch(() => { bookLoad = null; return () => false; }));
+// Chosen when the game is made, and then the same for everyone who sees it (user, Dec 2026)
+const auraOn = () => !!mode.square && (!!cur?.view.aura || replaying.on);
 function auraStop() {
   aura.run++;
   aura.key = aura.seen = null;
@@ -256,34 +266,198 @@ function auraWatch(s) {
   if (was && was.id === cur.id && line.length === was.n + 1 && aura.seen.line.startsWith(was.line)) aura.over = auraMove(s);
   else if (s.live && playing()) auraLook(s.pos);
 }
+// The verdict on the last move of a line (states: every position on the way), or null; undefined if it
+// couldn't be told in time. turn: how many moves that side had made, so its looks take turns; streak: how many of its
+// moves running have given check
+async function auraVerdict(line, states, late = null) {
+  const n = line.length, state = states[n];
+  const move = { fen: states[n - 1], uci: line[n - 1], prev: line[n - 2] || null };
+  const dress = what => {
+    if (!what) return null;
+    let streak = 0;
+    while (n - 2 * streak > 0 && mode.inCheck(states[n - 2 * streak])) streak++;
+    const seed = [...cur.id].reduce((a, c) => a + c.charCodeAt(0), 0);   // games start from different looks
+    return { ...what, turn: seed + (n >> 1) + (n % 2) * 2, streak: what.style === 'mate' ? 1 : streak };
+  };
+  if (mode.inCheck(state) && !rules.legal(state).length) return dress(judge(move));
+  const looked = Promise.all([auraLook({ start, moves: line.slice(0, -1), state: move.fen }), auraLook({ start, moves: line, state })]);
+  const book = await auraBook();
+  const [before, after] = (await (late ? Promise.race([looked, late]) : looked)) || [];
+  if (!cur || !before || !after?.[0]) return undefined;
+  return dress(judge({ ...move, before, after: after[0].score, inBook: start === rules.start() && book(state) }));
+}
+// Never the look the last big move had, whoever made it: the next one along instead
+function auraFresh(what, line) {
+  if (!cur || !what || small(what) || what.end) return what;
+  const was = aura.last, key = `${cur.id}|${line.length}`;
+  const name = lookOf(what).name;
+  if (was && was.key !== key && was.name === name) what = { ...what, turn: what.turn + 1 };
+  aura.last = { key, name: lookOf(what).name };
+  return what;
+}
+// Its sound: the size's, then its own look's
+function auraSound(what, delay = 0) {
+  play(`aura-${what.style}`, delay);
+  if (small(what)) return;
+  const { sign: own } = lookOf(what);
+  play(`aura-${what.end || own || what.kind}`, delay + (own && what.style === 'gold' ? 0.45 : 0));
+}
 async function auraMove(s) {
-  const mine = aura.run, began = performance.now(), { moves: line, state } = s.pos;
+  const mine = aura.run, began = performance.now(), { moves: line, state } = s.pos, states = s.played.states;
   const still = () => mine === aura.run;
-  const move = { fen: s.played.states[line.length - 1], uci: line.at(-1), prev: line.at(-2) || null };
   const wait = ms => new Promise(r => setTimeout(r, ms));
+  const cue = replaying.cue;   // in a replay: judged already, to be shown at once, in time
+  replaying.cue = null;
   try {
-    let what = mode.inCheck(state) && !rules.legal(state).length ? judge(move) : null;
-    aura.mating = !!what;
-    if (!what) {
-      if (!s.live) await wait(150);   // stepping through quickly: only where you stop is looked at
-      if (!still()) return;
-      const looked = Promise.all([auraLook({ start, moves: line.slice(0, -1), state: move.fen }), auraLook(s.pos)]);
-      const [before, after] = (await Promise.race([looked, wait(AURA_LATE_MS)])) || [];
-      if (!still() || !before || !after?.[0]) return;
-      what = judge({ ...move, before, after: after[0].score });
-    }
-    if (!what) return;
-    if (what.kind !== 'mate') await wait(170 - (performance.now() - began));   // the piece lands first (on a mate, the animation brings it)
+    aura.mating = mode.inCheck(state) && !rules.legal(state).length;
+    if (!cue && !aura.mating && !s.live) await wait(150);   // stepping through quickly: only where you stop is looked at
+    if (!still()) return;
+    const what = cue ? cue.what : auraFresh(await auraVerdict(line, states, wait(AURA_LATE_MS)), line);
+    if (!what || !still()) return;
+    if (!cue && what.kind !== 'mate') await wait(170 - (performance.now() - began));   // the piece lands first (on a mate, the animation brings it)
     if (!still()) return;
     // The camera stays put while you're holding a piece, or short of time
-    const clocks = cur.view.clocks, low = !!cur.you && !!clocks && s.live && clocks[cur.you] - (cur.view.running === cur.you ? performance.now() - cur.at : 0) < 20_000;
+    const clocks = cur.view.clocks, low = !!cur.you && !!clocks && s.live && playing() && clocks[cur.you] - (cur.view.running === cur.you ? performance.now() - cur.at : 0) < 20_000;
     aura.shown.push(what.kind);
-    play(`aura-${what.style}`);
-    await fx.play(what, { orientation, camera: !low && !auraHeld });
+    if (!cue) auraSound(what);
+    const over = fx.play(what, { orientation, camera: !low && !auraHeld, rate: cue?.rate });
+    await (small(what) ? wait(450) : over);   // the bot needn't wait out a small one
   } catch { /* an animation is never worth an error */ } finally {
     if (still() && aura.mating) { aura.mating = false; if (cur) render(); }
   }
 }
+
+// The aura replay: a finished game (any, not only one made with aura effects) played through to a song, at the
+// song's speed: its beat is found, and each move lands on one (beats.js). The songs are the files in the server's
+// songs folder (server/songs.mjs); with none there, there's no replay.
+let songs = null;   // [{ file, title }], once asked for
+const heardSongs = new Map();   // file -> a promise of { buffer, song, pace }
+async function findSongs() {
+  songs = [];
+  if (!globalThis.OfflineAudioContext) return;   // a browser that can't hear them
+  try { songs = (await (await fetch('/api/songs')).json()).songs || []; } catch { /* no replay, then */ }
+  if (songs.length && cur) render();
+}
+function hearSong({ file }) {
+  if (!heardSongs.has(file)) {
+    heardSongs.set(file, (async () => {
+      const r = await fetch(`/songs/${encodeURIComponent(file)}`);
+      if (!r.ok) throw new Error('That song isn’t there any more.');
+      // (decoding needs no permission to play sound, this way)
+      const buffer = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await r.arrayBuffer());
+      const mono = Float32Array.from(buffer.getChannelData(0));
+      if (buffer.numberOfChannels > 1) { const right = buffer.getChannelData(1); for (let i = 0; i < mono.length; i++) mono[i] = (mono[i] + right[i]) / 2; }
+      const song = listen(mono, buffer.sampleRate);
+      let sum = 0;
+      for (let i = 0; i < mono.length; i += 16) sum += mono[i] ** 2;
+      return { buffer, song, pace: paceFor(song), gain: Math.min(1, 0.17 / Math.sqrt((sum * 16) / mono.length || 1)) };   // every song about as loud
+    })().catch(e => { heardSongs.delete(file); throw e; }));
+  }
+  return heardSongs.get(file);
+}
+// How fast each size of animation goes, for its blows to land on beats: the seconds they come at in it
+// (boards/aurafx.js), over the beats they should take
+const rateFor = (size, beat) => ({ small: Math.max(1, 0.8 / beat), blue: 1.5 / (beat * 1.95), gold: 0.725 / beat, mate: 2.65 / (4 * beat) })[size] || 1;
+const replaying = { on: false, run: 0, cue: null, player: null, log: [] };
+globalThis.chessReplay = replaying.log;   // for the tests: each move, its beat, when, and how late it was shown (ms)
+const replayText = text => { $('aura-replay-row').querySelector('span').textContent = text || 'Aura replay: watch the game to music'; };
+async function startReplay() {
+  if (!mode.square || !result || !moves.length || replaying.on || !songs?.length) return;
+  const mine = ++replaying.run, still = () => mine === replaying.run;
+  const wait = ms => new Promise(r => setTimeout(r, Math.max(0, ms)));
+  replaying.on = true;
+  replaying.log.length = 0;
+  cardClosed = true;
+  explore = null;
+  if (view === null) view = 0;
+  render();
+  replayText('Aura replay: getting ready…');
+  const sound = audio();   // now, while the press that asked for it still counts
+  // Stockfish looks at the whole game, if it can within a few seconds: knowing where the great moves are lets them
+  // have the best of the song. (Any it hasn't reached by then, it looks at while the replay goes.)
+  const { states } = played(), line = [...moves], verdicts = new Map(), first = shownPly();
+  (async () => {
+    for (let n = first + 1; n <= line.length && still(); n++) verdicts.set(n, await auraVerdict(line.slice(0, n), states.slice(0, n + 1)).catch(() => undefined));
+  })();
+  let track;
+  try { track = await hearSong(songs[Math.floor(Math.random() * songs.length)]); } catch (e) {
+    if (still()) { stopReplay(); replayText(`Aura replay: that song wouldn’t play (${e.message || e})`); }
+    return;
+  }
+  const begun = performance.now();
+  while (still() && verdicts.size < line.length - first && performance.now() - begun < 6000) await wait(40);
+  if (sound && sound.ctx.state !== 'running') await Promise.race([sound.ctx.resume().catch(() => {}), wait(400)]);
+  if (!still()) return;
+  replayText();
+  const { song, pace } = track;
+  const sizeOf = n => { const what = verdicts.get(n); return !what ? 'none' : small(what) ? 'small' : what.style; };
+  const from = pace.begin(line.slice(first).map((_, i) => sizeOf(first + i + 1)));
+  // The time is the audio clock's, so moves and music can't drift apart; without sound, the page's own
+  const heard = sound?.ctx.state === 'running' ? sound.ctx : null;
+  const clock = heard ? () => heard.currentTime : () => performance.now() / 1000;
+  const zero = clock() + 0.15 - pace.at(from), at = beat => zero + pace.at(beat), late = heard?.outputLatency || 0;   // (wireless headphones play late)
+  if (heard) {
+    const player = heard.createBufferSource(), volume = heard.createGain();
+    player.buffer = track.buffer;
+    player.loop = true;
+    [player.loopStart, player.loopEnd] = song.loop.map(b => song.times[b]);
+    volume.gain.setValueAtTime(from ? 0 : track.gain, at(from));
+    volume.gain.linearRampToValueAtTime(track.gain, at(from) + 0.5);
+    player.connect(volume).connect(sound.out);
+    player.start(at(from), pace.at(from));
+    replaying.player = { player, volume, ctx: heard };
+  }
+  let beat = from + LEAD, blow = beat;
+  while (still()) {
+    // Shortly before: what's next, and which beat it's for, so its sounds can be ready
+    await wait((at(beat) - clock() - 0.4) * 1000);
+    if (!still()) return;
+    const ply = shownPly();
+    if (ply >= line.length) break;
+    const what = auraFresh(verdicts.get(ply + 1) || null, line.slice(0, ply + 1)), size = sizeOf(ply + 1);
+    const on = pace.land(beat, size), lead = Math.max(0, at(on) - clock());
+    blow = on + (SIZES[size].blow ?? 0);
+    await wait((lead - 0.4) * 1000);
+    if (!still()) return;
+    const due = b => Math.max(0, at(b) - clock());
+    if (shownPly() === ply) {
+      play(moveSound(line.slice(0, ply + 1)), due(on));
+      if (size === 'gold' || size === 'mate') { play('aura-blow', due(on + 1)); play(size === 'mate' ? 'aura-last' : 'aura-blow', due(on + (size === 'mate' ? 4 : 2))); }
+    }
+    await wait((at(on) + late - clock()) * 1000);
+    if (!still()) return;
+    if (shownPly() !== ply || explore) { beat = on + 1; continue; }   // you've stepped somewhere else: on from there
+    replaying.cue = { what, rate: rateFor(size, song.beat) };
+    replaying.log.push({ ply: ply + 1, beat: on, blow, at: +(at(on) - zero).toFixed(3), late: Math.round((clock() - at(on) - late) * 1000), size, kind: what?.kind || null, drop: pace.isDrop(blow) });
+    show(ply + 1);
+    replaying.cue = null;
+    beat = pace.next(on, size, ply, line.length);
+  }
+  if (!still()) return;
+  await wait((at(beat + (sizeOf(line.length) === 'mate' ? 0 : 3)) - clock()) * 1000);
+  if (still()) stopReplay(2.5);
+}
+function stopReplay(fade = 0.3) {
+  if (!replaying.on) return;
+  replaying.run++;
+  replaying.on = false;
+  replaying.cue = null;
+  if (replaying.player) {
+    const { player, volume, ctx } = replaying.player, t = ctx.currentTime;
+    volume.gain.cancelScheduledValues(t);
+    volume.gain.setValueAtTime(volume.gain.value, t);
+    volume.gain.linearRampToValueAtTime(0, t + fade);
+    player.stop(t + fade + 0.05);
+    replaying.player = null;
+  }
+  $('aura-replay').checked = false;
+  replayText();
+  stopEngines('aura');
+  auraStop();
+  if (cur) render();
+}
+$('aura-replay').onchange = e => (e.target.checked ? startReplay() : stopReplay());
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopReplay(); });   // timers sleep in a hidden page
 let auraHeld = false;   // a press on the board not yet let go
 $('aura-stage').addEventListener('pointerdown', () => { auraHeld = true; });
 for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { auraHeld = false; }, { capture: true });
@@ -471,7 +645,7 @@ async function engineMove() {
   }
   const wait = MIN_THINK_MS - (Date.now() - started);
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
-  if (mode.aura) await aura.over;   // your move's moment isn't cut short by the reply
+  if (auraOn()) await aura.over;   // your move's moment isn't cut short by the reply
   if (mine !== request || !cur || cur.id !== id) return;   // taken back, or another game opened, while it thought
   busy = false;
   if (!move || !rules.legal(latest()).includes(move)) {
@@ -548,7 +722,7 @@ const REASONS = {
 };
 function renderCard(live) {
   const box = $('gameover');
-  box.hidden = !(result && live && !cardClosed && !reviewing && !aura.mating);   // aura chess's checkmate plays first
+  box.hidden = !(result && live && !cardClosed && !reviewing && !aura.mating);   // an aura checkmate plays first
   if (box.hidden) return;
   const card = box.querySelector('.go-card');
   const you = isLocal() ? null : cur.you;
@@ -622,8 +796,8 @@ async function openGame(id, { join = false } = {}) {
     const times = !v.times ? 'no clock'
       : timeText(v.times[side]) === timeText(v.times[otherSide(side)]) ? `${timeText(v.times[side])} each`
       : `you ${timeText(v.times[side])}, them ${timeText(v.times[otherSide(side)])}`;
-    const game = mode === MODES.chess ? '' : ` in ${mode.name.toLowerCase()}`;
-    if (!join && !(await confirmBox(`${maker} invites you to play ${COLOR_NAME[side]}${game} (${times}). Play?`, 'Play'))) return go(home());
+    const game = mode === MODES.chess ? '' : ` in ${mode.name.toLowerCase()}`, effects = v.aura ? ', with aura effects' : '';
+    if (!join && !(await confirmBox(`${maker} invites you to play ${COLOR_NAME[side]}${game} (${times}${effects}). Play?`, 'Play'))) return go(home());
     try {
       await joinGame(id);
       v = await getGame(id);
@@ -664,6 +838,7 @@ function closeGame() {
     board.setAutoShapes([]);   // shapes left on a hidden board are drawn at NaN when it's measured at 0 × 0
     board.clearShapes();
   }
+  stopReplay();
   auraStop();
   if (!cur) return;
   stopEngine();
@@ -1054,7 +1229,7 @@ function renderReview(s) {
     : `Analysing move ${Math.min(Math.floor(positions.length / 2) + 1, fullMoves)} of ${fullMoves}…`;
   progress.querySelector('progress').value = positions.length / total;
 
-  if (lineState.key !== keyOf(s.pos)) { wantLines(s.pos); renderLines(); }
+  if (!replaying.on && lineState.key !== keyOf(s.pos)) { wantLines(s.pos); renderLines(); }
   const verdict = $('rv-verdict');
   const shapes = [];
   verdict.style.removeProperty('--rc');
@@ -1238,8 +1413,8 @@ $('rv-graph').onclick = e => {
 };
 $('go-new').onclick = () => { const a = rematch.cardAction(); if (a) rematch.click(a); else go(`${home()}#new`); };
 $('go-again').onclick = () => startGame(isLocal()
-  ? { against: 'local', evalBar: !!cur.view.evalBar }
-  : { against: 'bot', color: cur.you, level: level(), evalBar: !!cur.view.evalBar });
+  ? { against: 'local', evalBar: !!cur.view.evalBar, aura: cur.view.aura }
+  : { against: 'bot', color: cur.you, level: level(), evalBar: !!cur.view.evalBar, aura: cur.view.aura });
 $('go-close').onclick = () => { cardClosed = true; render(); };
 $('undo').onclick = takeBack;
 $('flip').onclick = () => {
@@ -1259,7 +1434,7 @@ $('ob-accept').onclick = () => onlineAction('draw');
 $('ob-decline').onclick = () => onlineAction('decline');
 $('ob-abort').onclick = () => onlineAction('abort', [isLocal() ? 'Call off this game? It isn’t kept.' : 'Call off this game? It won’t count for either side.', 'Call off']);
 
-// --- The mode: chess, hexagonal chess or aura chess, the same page ----------------------------------------------
+// --- The mode: chess or hexagonal chess, the same page ----------------------------------------------
 const home = (m = mode) => modePath(m.id);
 function setMode(id) {
   const next = modeOf(id);
@@ -1318,7 +1493,8 @@ function showView(name) {
 
 // Where the address says to be
 function route() {
-  const path = location.pathname.replace(/\/+$/, '') || '/';
+  let path = location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/aura') { path = '/'; history.replaceState(null, '', `/${location.search}${location.hash}`); }   // a mode of its own until Dec 2026
   setMode(Object.keys(MODES).find(id => modePath(id) === path) || 'chess');
   const params = new URLSearchParams(location.search);
   const id = params.get('g');
@@ -1359,6 +1535,8 @@ function showNew() {
   $('ng-level-label').firstChild.textContent = `${mode.botName === 'Stockfish' ? 'Stockfish level' : 'How long the bot thinks'} `;
   $('ng-title').textContent = mode === MODES.chess ? 'New game' : `New game of ${mode.name.toLowerCase()}`;
   $('ng-eval').checked = !!p.evalBar;
+  $('ng-aura').checked = !!p.aura;
+  $('ng-aura-row').hidden = !mode.square;
   $('ng-error').textContent = '';
   syncNew();
   // One column (phones): the form is under the board, so bring it into view. At once, with the form
@@ -1391,7 +1569,7 @@ $('new-form').addEventListener('submit', async e => {
   const side = f.querySelector('input[name=side]:checked').value;
   const tc = f.querySelector('input[name=tc]:checked').value;
   const p = newPrefs();
-  Object.assign(p, { against, side, tc, evalBar: $('ng-eval').checked });
+  Object.assign(p, { against, side, tc, evalBar: $('ng-eval').checked, ...(mode.square && { aura: $('ng-aura').checked }) });
   if (against === 'bot') prefs.levels[mode.id] = Number($('level').value);
   savePrefs();
   let times = null;
@@ -1406,7 +1584,7 @@ $('new-form').addEventListener('submit', async e => {
     : against === 'local' ? { against, evalBar: $('ng-eval').checked }
     : { against, color: side, times };
   $('ng-start').disabled = true;
-  try { await startGame(settings); } catch (err) { $('ng-error').textContent = err.message; } finally { $('ng-start').disabled = false; }
+  try { await startGame({ ...settings, aura: !!mode.square && $('ng-aura').checked }); } catch (err) { $('ng-error').textContent = err.message; } finally { $('ng-start').disabled = false; }
 });
 
 async function startGame(settings) {
@@ -1435,7 +1613,7 @@ function showLive() {
 
 // Who a side is on a card: their name, or the bot and its level
 const cardName = (g, c) => (g.players[c].bot ? `${modeOf(g.variant).botName} ${modeOf(g.variant).levelShort(g.players[c].level)}` : g.players[c].name || '?');
-const kindOf = g => ({ hex: 'Hexagonal · ', aura: 'Aura · ' })[g.variant] || '';
+const kindOf = g => (g.variant === 'hex' ? 'Hexagonal · ' : g.aura ? 'Aura · ' : '');
 
 // Games in lists: being played (in Live games, a picture of each as it was when the page opened), and past games
 function card(g, { past = false } = {}) {

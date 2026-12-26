@@ -1,12 +1,20 @@
-// Aura chess: is a move worth an animation, and which one? No board or page code, so it can be tested
+// Aura effects: is a move worth an animation, and which one? No board or page code, so it can be tested
 // on its own (tests/aura.test.mjs). Judged from Stockfish's look at the positions either side of the
-// move, and from what the move does on the board.
+// move, and from what the move does on the board. Three sizes:
 //
+// full (style mate, gold): the really cool ones
 //   mate         checkmate
 //   brilliant    a sacrifice that works: material left to be taken, with nothing given away by it
 //   bold         a sacrifice that doesn't quite, but isn't hopeless (the Halloween Gambit)
+//   clutch       the only move that holds or wins, everything else far worse
+//   royal        a fork of king and queen
+//   double       double check;  under   a pawn made anything but a queen, when that's right
+// middling (blue): five or more in most games (tuned on the site's own games, Dec 2026)
 //   great        the only good move, by a distance, when it isn't an obvious capture
-//   fork, double, promotion, passant   the cool ones, when they aren't mistakes
+//   fork, promotion, passant, wins (a piece, for nothing), threat (to a queen or rook), check
+// small (green 'best', brown 'book'): a glint on the square, the board stays put
+//   book         a known opening's move
+//   best         Stockfish's own first choice
 import { Chess } from '../vendor/chess.js';
 import { winChance } from './review.js';
 
@@ -19,10 +27,38 @@ export const SHOWN = {
   bold: { style: 'gold', badge: '!?' },
   great: { style: 'blue', badge: '!' },
   fork: { style: 'blue', badge: '!' },
-  double: { style: 'blue', badge: '!' },
+  double: { style: 'gold', badge: '!!' },
+  clutch: { style: 'gold', badge: '!' },
+  royal: { style: 'gold', badge: '!!' },
+  under: { style: 'gold', badge: '!!' },
   promotion: { style: 'blue', badge: '!' },
   passant: { style: 'blue', badge: '!' },
+  wins: { style: 'blue', badge: '!' },
+  threat: { style: 'blue', badge: '!' },
+  check: { style: 'blue', badge: '!' },
+  book: { style: 'book', badge: '' },
+  best: { style: 'best', badge: '★' },
 };
+// How a checkmated king goes: a bishop, knight or pawn has two ways of its own; a queen or rook (most
+// mates) any of the eight. Picked by the squares, so everyone watching sees the same one, as does a replay
+const ENDS = ['chains', 'beam', 'slash', 'void', 'dust', 'ice', 'burn', 'smite'];
+export const ending = ({ piece, from, to, king }) => {
+  const ways = { b: ['slash', 'smite'], n: ['void', 'ice'], p: ['dust', 'burn'] }[piece] || ENDS;
+  return ways[(([...from + to + king].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) * 2654435761) >>> 0) % 997 % ways.length];
+};
+export const small = what => what.style === 'book' || what.style === 'best';
+
+// The opening book (data/book.json, from Lichess's openings list, CC0): the positions known openings
+// go through, each as 8 hex digits (FNV-1a of its pieces, side to move, castling and en passant)
+export function positionHash(fen) {
+  let h = 0x811c9dc5;
+  for (const ch of fen.split(' ').slice(0, 4).join(' ')) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193);
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+export function readBook({ positions }) {
+  const known = new Set(positions.match(/.{8}/g));
+  return fen => known.has(positionHash(fen));
+}
 
 // What the side to move wins by capturing on a square, if both sides trade there sensibly
 function winsOn(fen, square, moves = new Chess(fen).moves({ verbose: true })) {
@@ -40,10 +76,12 @@ function winsMost(fen) {
 const flipped = fen => { const f = fen.split(' '); f[1] = other(f[1]); f[3] = '-'; return f.join(' '); };
 
 // fen: the position before; uci: the move; prev: the move before it (or null)
-// before: Stockfish's best lines there, best first, [{ score }]; after: its score afterwards, for the
+// inBook: whether it leads to a known opening's position
+// before: Stockfish's best lines there, best first, [{ score, pv }]; after: its score afterwards, for the
 // side then to move (neither is needed for checkmate, which is judged at once)
-// Returns null, or { kind, style, badge, from, to, piece, color, targets: [{ square, piece }], king }
-export function judge({ fen, uci, prev = null, before = null, after = null }) {
+// Returns null, or { kind, style, badge, from, to, piece, color, targets: [{ square, piece }], king }, and
+// for checkmate its ending (end)
+export function judge({ fen, uci, prev = null, before = null, after = null, inBook = false }) {
   const game = new Chess(fen);
   const legal = game.moves().length;
   const inCheck = game.inCheck();
@@ -55,29 +93,40 @@ export function judge({ fen, uci, prev = null, before = null, after = null }) {
   // The enemy pieces the moved piece now attacks that are worth more than it (the king always is)
   const targets = theirs.filter(p => game.attackers(p.square, me).includes(m.to) && VALUE[p.type] > VALUE[moved]).map(p => ({ square: p.square, piece: p.type }));
   const say = kind => ({ kind, ...SHOWN[kind], from: m.from, to: m.to, piece: moved, color: me, targets, king });
-  if (game.isCheckmate()) return say('mate');
-  if (!before?.length || !after || legal === 1) return null;
+  if (game.isCheckmate()) { const v = say('mate'); return { ...v, end: ending(v) }; }
+  if (!before?.length || !after || legal === 1) return inBook ? say('book') : null;
 
   const best = winChance(before[0].score), now = 100 - winChance(after);
   const loss = Math.max(0, best - now);
   const won = m.captured ? VALUE[m.captured] : 0;
   const offered = winsMost(m.after);                       // what they can take now
-  const already = inCheck ? Infinity : winsMost(flipped(fen));   // what they could have taken anyway
-  const sacrifice = m.piece !== 'k' && !m.promotion && offered - won >= 2 && offered - won > already;
+  const sacrifice = m.piece !== 'k' && !m.promotion && !inCheck && offered - won >= 2
+    && offered - won > winsMost(flipped(fen));             // (and more than they could have taken anyway)
   if (sacrifice && loss <= 4 && now >= 50) return say('brilliant');
   // Offering the moved piece itself, for something (a pawn, a check): on purpose, not a slip
   if (sacrifice && loss <= 25 && now >= 25 && (won || game.inCheck()) && winsOn(m.after, m.to) >= 2) return say('bold');
 
-  const recapture = !!prev && m.captured && prev.slice(2, 4) === m.to;
-  const free = won - winsOn(m.after, m.to) >= 2;            // simply wins a piece: anyone would
-  if (before.length > 1 && loss <= 2 && now >= 40 && legal > 2 && !recapture && !free
-    && best - winChance(before[1].score) >= 20) return say('great');
+  if (inBook) return say('book');
 
-  if (loss > 5) return null;
-  const safe = winsOn(m.after, m.to) === 0;
-  if (safe && targets.length >= 2 && moved !== 'k') return say('fork');
-  if (game.attackers(king, me).length >= 2) return say('double');
-  if (m.promotion && safe) return say('promotion');
-  if (m.flags.includes('e')) return say('passant');
-  return null;
+  const recapture = !!prev && m.captured && prev.slice(2, 4) === m.to;
+  const risk = winsOn(m.after, m.to), safe = risk === 0;
+  const free = won - risk >= 2;                             // simply wins a piece: anyone would
+  const gap = before.length > 1 && loss <= 2 && now >= 40 && legal > 2 && !recapture && !free ? best - winChance(before[1].score) : 0;
+  if (gap >= 35 && !m.captured) return say('clutch');
+  if (loss <= 5) {
+    if (safe && targets.length >= 2 && moved !== 'k' && 'kq'.split('').every(p => targets.some(t => t.piece === p))) return say('royal');
+    if (game.attackers(king, me).length >= 2) return say('double');
+    if (m.promotion && moved !== 'q' && loss <= 1) return say('under');
+  }
+  if (gap >= 15) return say('great');
+
+  if (loss <= 5) {
+    if (safe && targets.length >= 2 && moved !== 'k') return say('fork');
+    if (m.promotion && safe) return say('promotion');
+    if (m.flags.includes('e')) return say('passant');
+    if (free && !recapture) return say('wins');
+    if (loss <= 2 && safe && targets.some(t => t.piece === 'q' || t.piece === 'r')) return say('threat');
+    if (loss <= 1 && safe && game.inCheck() && !m.captured) return say('check');
+  }
+  return uci === before[0].pv?.[0] && legal > 2 ? say('best') : null;
 }

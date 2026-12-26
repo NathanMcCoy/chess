@@ -88,6 +88,12 @@ export function askForGame(variant = 'chess', preset = null) {
   const box = $('friend-dialog');
   const pickVariant = box.querySelector(`input[name=fr-variant][value="${preset ? preset.variant : variant}"]`);
   if (pickVariant) pickVariant.checked = true;
+  // Aura effects: chess only
+  const picked = () => box.querySelector('input[name=fr-variant]:checked')?.value || variant;
+  $('fr-aura').checked = !!preset?.aura;
+  const auraRow = () => { $('fr-aura-row').hidden = picked() !== 'chess'; };
+  box.querySelectorAll('input[name=fr-variant]').forEach(i => { i.onchange = auraRow; });
+  auraRow();
   const same = $('fr-same');
   const field = id => $(id);
   // The box's own words, kept to put back after a rematch
@@ -130,7 +136,8 @@ export function askForGame(variant = 'chess', preset = null) {
       if (box.returnValue !== 'create') return resolve(null);
       const num = id => Number(field(id).value);
       resolve({
-        variant: box.querySelector('input[name=fr-variant]:checked')?.value || variant,
+        variant: picked(),
+        aura: picked() === 'chess' && $('fr-aura').checked,
         color: box.querySelector('input[name=fr-side]:checked').value,
         times: noClock.checked ? null : { w: { minutes: num('fr-w-min'), increment: num('fr-w-inc') }, b: { minutes: num('fr-b-min'), increment: num('fr-b-inc') } },
       });
@@ -143,7 +150,7 @@ export function askForGame(variant = 'chess', preset = null) {
 export const bothTimes = t => (!t ? 'no clock' : timeText(t.w) === timeText(t.b) ? `${timeText(t.w)} each` : `White ${timeText(t.w)}, Black ${timeText(t.b)}`);
 const SIDE = { w: 'White', b: 'Black' };
 // Each mode's address (the same page, in that mode), and a game's
-export const modePath = variant => ({ hex: '/hex', aura: '/aura' })[variant] || '/';
+export const modePath = variant => (variant === 'hex' ? '/hex' : '/');
 export const gamePath = (id, variant) => `${modePath(variant)}?g=${encodeURIComponent(id)}`;
 
 // Live games, kept up to date from the server while open: calls onList({ open }) on every change.
@@ -154,7 +161,7 @@ export function followLobby(onList) {
   return shut(es);
 }
 
-// settings: { variant, against: 'person' | 'bot' | 'local', color, times (null: no clock), level, evalBar }
+// settings: { variant, against: 'person' | 'bot' | 'local', color, times (null: no clock), level, evalBar, aura }
 export async function createGame(settings) {
   const r = await call('/api/games', { variant: 'chess', ...settings, name: await playAs() });   // settings.variant, if given, wins
   keepSeat(r.id, r.seat, r.color);
@@ -194,11 +201,11 @@ const declineRematch = (offer, oldId) => call(`/api/games/${enc(offer.id)}/refus
 // v.you: the live stream's copy of a game says null there, as it goes to everyone watching too.)
 export function rematchPreset(v, you) {
   const them = you === 'w' ? 'b' : 'w';
-  return { rematch: true, variant: v.variant, color: them, times: v.times && { [them]: v.times[you], [you]: v.times[them] } };
+  return { rematch: true, variant: v.variant, aura: v.aura, color: them, times: v.times && { [them]: v.times[you], [you]: v.times[them] } };
 }
-const gameName = variant => ({ hex: 'Hexagonal chess', aura: 'Aura chess' })[variant] || 'Chess';
+const gameName = variant => (variant === 'hex' ? 'Hexagonal chess' : 'Chess');
 // "Hexagonal chess, you'd play White, 10+5 each"
-export const offerText = offer => `${gameName(offer.variant)}, you’d play ${SIDE[offer.side]}, ${bothTimes(offer.times)}`;
+export const offerText = offer => `${gameName(offer.variant)}${offer.aura ? ' with aura effects' : ''}, you’d play ${SIDE[offer.side]}, ${bothTimes(offer.times)}`;
 
 // Where a finished game against a person stands for a rematch, from your side:
 //   offer: may offer one; toYou: theirs is waiting for you; yours: yours is waiting; played: it's

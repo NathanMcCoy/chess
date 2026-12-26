@@ -2,6 +2,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { start } from '../server/server.mjs';
 import { HEADERS } from '../server/headers.mjs';
 
@@ -83,4 +86,20 @@ test('a broken URL is a 400, not a crash', async () => {
   const r = await raw('/%E0%A4%A');
   assert.equal(r.status, 400);
   assert.equal((await raw('/healthz')).status, 200, 'and the server keeps going');
+});
+
+test('songs for the aura replay: only the audio files in the data folder’s songs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chess-songs-'));
+  mkdirSync(join(dir, 'songs'));
+  writeFileSync(join(dir, 'songs', 'A é #1.mp3'), 'abc');
+  writeFileSync(join(dir, 'songs', 'notes.txt'), 'no');
+  const own = await start({ port: 0, host: '127.0.0.1', dataDir: dir }), at = `http://127.0.0.1:${own.address().port}`;
+  try {
+    assert.deepEqual(await (await fetch(`${at}/api/songs`)).json(), { songs: [{ file: 'A é #1.mp3', title: 'A é #1' }] });
+    const r = await fetch(`${at}/songs/${encodeURIComponent('A é #1.mp3')}`);
+    assert.deepEqual([r.status, r.headers.get('content-type'), await r.text()], [200, 'audio/mpeg', 'abc']);
+    assert.equal((await fetch(`${at}/songs/${encodeURIComponent('A é #1.mp3')}`, { headers: { 'If-None-Match': r.headers.get('etag') } })).status, 304);
+    for (const bad of ['notes.txt', 'none.mp3', '..%2fchess.db', '%2e%2e%2fchess.db', '']) assert.equal((await fetch(`${at}/songs/${bad}`)).status, 404, bad);
+  } finally { await new Promise(ok => { own.close(ok); own.closeAllConnections(); }); rmSync(dir, { recursive: true, force: true }); }
+  assert.deepEqual(await (await fetch(`${base}/api/songs`)).json(), { songs: [] }, 'and with no data folder, none');
 });

@@ -41,7 +41,7 @@ const LIMITS = { minMinutes: 0.5, maxMinutes: 180, maxIncrement: 180 };
 const STANDS = 1000;   // how many games' positions are kept worked out (well under 1 MB)
 export const NAME = { min: 3, max: 16 };
 // Each variant's bot: its name and how many levels it has (Stockfish's 1 to 10; the hex bot's 1 to 3)
-export const BOTS = { chess: { name: 'Stockfish', levels: 10 }, hex: { name: 'The bot', levels: 3 }, aura: { name: 'Stockfish', levels: 10 } };
+export const BOTS = { chess: { name: 'Stockfish', levels: 10 }, hex: { name: 'The bot', levels: 3 } };
 
 // A display name: 3 to 16 characters (letters of any language, numbers, spaces, punctuation), with
 // spaces at the ends dropped and runs of them made one. Anyone may use any name.
@@ -168,6 +168,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
       bot: g.bot, level: g.level,
       local: !!g.local,        // two players on one device
       evalBar: !!g.eval_bar,   // a game against the bot (or on one device): its player chose to see the evaluation bar
+      aura: !!g.aura,          // great moves are animated, for everyone who sees the game (its maker's choice)
       drawOffer: g.draw_offer, turn,
       players: players(g),
       times: times(g),   // null: no clock
@@ -185,7 +186,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
   function card(g) {
     const { state, turn } = standing(g);
     return {
-      id: g.id, variant: g.variant, status: g.status, result: g.result, players: players(g), times: times(g), local: !!g.local,
+      id: g.id, variant: g.variant, status: g.status, result: g.result, players: players(g), times: times(g), local: !!g.local, aura: !!g.aura,
       moves: g.moves.length, turn, position: state,
       created: g.created, ended: g.ended, active: g.active,
     };
@@ -202,7 +203,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
     // While it waits, the one seat taken is the offerer's: the other side is the one on offer
     const offerer = COLOURS.find(c => r[`${c}_seat`]) || 'w';
     return {
-      id: r.id, variant: r.variant, by: r.rematch_by, status: r.status, reason: r.result?.reason ?? null,
+      id: r.id, variant: r.variant, aura: !!r.aura, by: r.rematch_by, status: r.status, reason: r.result?.reason ?? null,
       times: times(r),
       side: r.status === 'waiting' ? other(offerer) : null,   // the side waiting for the other player
     };
@@ -264,7 +265,8 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
     // A game between people (against: 'person'): waiting for an opponent, in Live games unless it's a
     // rematch. Against the bot (against: 'bot'), or two players on one device (against: 'local'):
     // being played at once. times: null for no clock. start: see startFrom above.
-    create({ variant: variantId = 'chess', against = 'person', color = 'random', times: tc = null, level = 3, evalBar = false, name, rematchOf = null, rematchBy = null, start = null }) {
+    create({ variant: variantId = 'chess', against = 'person', color = 'random', times: tc = null, level = 3, evalBar = false, aura = false, name, rematchOf = null, rematchBy = null, start = null }) {
+      if (variantId === 'aura') [variantId, aura] = ['chess', true];   // a page still open from when it was a mode
       const v = variant(variantId);
       if (!v) throw new GameError(400, 'That isn’t a game this site plays.');
       if (!['w', 'b', 'random'].includes(color)) throw new GameError(400, 'Choose White, Black or random.');
@@ -291,7 +293,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
         id, variant: v.id, start: from, status: bot || local ? 'playing' : 'waiting',
         [`${side}_seat`]: hash(seat), [`${side}_name`]: you,
         ...(local && { b_seat: hash(seat), b_name: you, local: 1 }),
-        bot: bot ? other(side) : null, level: bot ? lv : null, eval_bar: (bot || local) && evalBar ? 1 : 0,
+        bot: bot ? other(side) : null, level: bot ? lv : null, eval_bar: (bot || local) && evalBar ? 1 : 0, aura: aura && v.id === 'chess' ? 1 : 0,
         w_base: ms('w').base, w_inc: ms('w').inc, b_base: ms('b').base, b_inc: ms('b').inc, w_left: ms('w').base, b_left: ms('b').base,
         created: t, updated: t, active: t, rematch_of: rematchOf, rematch_by: rematchBy,
       });
@@ -317,7 +319,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
     // A rematch, offered by a player of a finished game between people: a new game (never in Live
     // games) with the offerer seated, which only this game's other player may join. Its settings are
     // chosen afresh: game, side and both time controls.
-    rematch(id, seat, { variant: variantId, color, times: tc, name } = {}) {
+    rematch(id, seat, { variant: variantId, color, times: tc, aura, name } = {}) {
       const g = load(id);
       const c = seatOf(g, seat);
       if (!c) throw new GameError(403, 'You’re not playing in this game.');
@@ -334,7 +336,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
         }
         if (r.status !== 'aborted') throw new GameError(409, 'The rematch has been played: offer the next one from its own page.');
       }
-      const made = this.create({ variant: variantId, color, times: tc, name, rematchOf: g.id, rematchBy: c });
+      const made = this.create({ variant: variantId, color, times: tc, aura, name, rematchOf: g.id, rematchBy: c });
       save(g, { rematch: made.id });   // both players' pages see the offer
       return { ...made, variant: load(made.id).variant };
     },
@@ -467,7 +469,7 @@ export function makeGames(db, { now = () => Date.now(), changed = () => {}, star
         .all(t - KEEP.listed).filter(g => present(g.id)).slice(0, 50).map(r => {
           const g = load(r.id);
           const maker = g.w_seat ? 'w' : 'b';
-          return { id: g.id, variant: g.variant, by: g[`${maker}_name`], side: other(maker), times: times(g), created: g.created };
+          return { id: g.id, variant: g.variant, aura: !!g.aura, by: g[`${maker}_name`], side: other(maker), times: times(g), created: g.created };
         });
       return { open, serverNow: t };
     },
