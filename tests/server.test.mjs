@@ -96,9 +96,10 @@ test('songs for the aura replay: only the audio files in the data folder’s son
   writeFileSync(join(dir, 'songs', 'B.mp3'), 'b');
   const made = { title: 'Bee', artist: 'Someone', url: 'https://example.com/b', license: 'CC BY 3.0', licenseUrl: 'https://creativecommons.org/licenses/by/3.0/' };
   writeFileSync(join(dir, 'songs', 'songs.json'), JSON.stringify({ 'B.mp3': { ...made, file: '../chess.db' }, 'gone.mp3': made }));
+  writeFileSync(join(dir, 'songs', 'charts.json'), JSON.stringify({ 'B.mp3': { beat: 0.5 }, 'gone.mp3': { beat: 1 } }));
   const own = await start({ port: 0, host: '127.0.0.1', dataDir: dir }), at = `http://127.0.0.1:${own.address().port}`;
   try {
-    assert.deepEqual(await (await fetch(`${at}/api/songs`)).json(), { songs: [{ file: 'A é #1.mp3', title: 'A é #1' }, { ...made, file: 'B.mp3' }] });
+    assert.deepEqual(await (await fetch(`${at}/api/songs`)).json(), { songs: [{ file: 'A é #1.mp3', title: 'A é #1' }, { ...made, file: 'B.mp3', chart: { beat: 0.5 } }] });
     const r = await fetch(`${at}/songs/${encodeURIComponent('A é #1.mp3')}`);
     assert.deepEqual([r.status, r.headers.get('content-type'), await r.text()], [200, 'audio/mpeg', 'abc']);
     assert.equal((await fetch(`${at}/songs/${encodeURIComponent('A é #1.mp3')}`, { headers: { 'If-None-Match': r.headers.get('etag') } })).status, 304);

@@ -46,6 +46,17 @@ export const ending = ({ piece, from, to, king }) => {
   const ways = { b: ['slash', 'smite'], n: ['void', 'ice'], p: ['dust', 'burn'] }[piece] || ENDS;
   return ways[(([...from + to + king].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) * 2654435761) >>> 0) % 997 % ways.length];
 };
+// How exciting a move is to watch, 0 to 1: what the aura replay spends its song's best moments on.
+// what: its verdict (or null); takes: the piece it takes, if any; check: whether it gives check
+const HYPE = { mate: 1, royal: 0.92, brilliant: 0.92, under: 0.9, double: 0.82, clutch: 0.78, bold: 0.78, great: 0.55, promotion: 0.5, fork: 0.48, passant: 0.42, wins: 0.4, threat: 0.32, check: 0.32 };
+export const hype = ({ what = null, takes = null, check = false }) =>
+  Math.min(1, Math.max(HYPE[what?.kind] || 0.04, 0.04 + (takes ? 0.03 * VALUE[takes] + 0.03 : 0) + (check ? 0.16 : 0)) + (HYPE[what?.kind] && what.kind !== 'mate' && takes ? 0.04 : 0));
+// In a game with nothing great in it, its best moments are still its best: raised so that they stand out
+export function peaks(list) {
+  const rest = list.filter(h => h < 1).sort((a, b) => b - a), top = rest[0] || 1, lift = top < 0.6 ? 0.6 / top : 1;
+  const bar = rest[Math.min(2, rest.length - 1)] ?? 1;   // the best three of them
+  return list.map(h => (h < 1 && h >= bar && h > 0.1 ? Math.min(0.95, h * Math.min(lift, 2.2)) : h));
+}
 export const small = what => what.style === 'book' || what.style === 'best';
 
 // The opening book (data/book.json, from Lichess's openings list, CC0): the positions known openings
@@ -58,6 +69,29 @@ export function positionHash(fen) {
 export function readBook({ positions }) {
   const known = new Set(positions.match(/.{8}/g));
   return fen => known.has(positionHash(fen));
+}
+
+// The openings' names (data/openings.json, from the same list): fen -> "Sicilian Defense: Najdorf Variation"
+export function readOpenings({ names }) {
+  const known = new Map(Object.entries(names).flatMap(([name, at]) => at.match(/.{8}/g).map(h => [h, name])));
+  return fen => known.get(positionHash(fen)) || null;
+}
+
+// The squares of the pieces giving check to the side to move
+export function checkers(fen) {
+  const board = new Chess(fen).board(), turn = fen.split(' ')[1], all = board.flat().filter(Boolean);
+  const spot = sq => [sq.charCodeAt(0) - 97, Number(sq[1]) - 1], king = all.find(p => p.type === 'k' && p.color === turn);
+  if (!king) return [];
+  const [kx, ky] = spot(king.square), taken = new Set(all.map(p => p.square));
+  return all.filter(p => {
+    if (p.color === turn) return false;
+    const [x, y] = spot(p.square), dx = kx - x, dy = ky - y, ax = Math.abs(dx), ay = Math.abs(dy);
+    if (p.type === 'n') return ax * ay === 2;
+    if (p.type === 'p') return ax === 1 && dy === (p.color === 'w' ? 1 : -1);
+    if (p.type === 'k' || !((ax === ay && p.type !== 'r') || (!(dx && dy) && p.type !== 'b'))) return false;
+    for (let i = 1; i < Math.max(ax, ay); i++) if (taken.has(String.fromCharCode(97 + x + Math.sign(dx) * i) + (y + Math.sign(dy) * i + 1))) return false;
+    return true;
+  }).map(p => p.square);
 }
 
 // What the side to move wins by capturing on a square, if both sides trade there sensibly

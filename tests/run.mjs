@@ -1568,7 +1568,25 @@ async function auraFlow(page, who, { touch }) {
   await page.locator('#first').click();
   await box2.check();
   await page.waitForFunction(() => chessReplay.length >= 1, null, { timeout: 15000 });
+  // Between the great moves the camera goes with the pieces; the pause holds all of it, then on in time
+  const scene = () => page.evaluate(() => ({ moves: chessReplay.length, view: document.querySelector('.aura-cam').style.transform, board: document.querySelector('#aura-stage').getBoundingClientRect().top }));
+  const seen = await scene();
+  await page.waitForFunction(view => document.querySelector('.aura-cam').style.transform !== view, seen.view, { timeout: 5000 });
+  check(who, seen.view !== '' && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the replay’s camera moves with the pieces', seen.view);
+  const pause = page.locator('#aura-pause');
+  await pause.click();
+  await page.waitForTimeout(150);
+  const frozen = await scene();
+  await page.waitForTimeout(1500);
+  const later = await scene();
+  check(who, frozen.moves === later.moves && frozen.view === later.view && (await pause.innerText()) === 'Play' && await page.locator('#aura-stage.paused').count() === 1, 'Pause holds the moves and the camera', JSON.stringify([frozen, later]));
+  await page.locator('#aura-stage')[touch ? 'tap' : 'click']();   // the board does the same as the button
+  await page.waitForFunction(n => chessReplay.length > n, later.moves, { timeout: 15000 });
+  const after = await page.evaluate(() => chessReplay.map(m => m.late));
+  check(who, (await pause.innerText()) === 'Pause' && after.at(-1) > -30 && after.at(-1) < 400, 'and it goes on from there, still on the beat', after.join());
+  await pause.click();
   await box2.uncheck();
+  check(who, await pause.isHidden() && await page.locator('#aura-stage.film, #aura-stage.paused').count() === 0 && (await moving()) === 'none' && await page.locator('#board cg-board piece').evaluateAll(all => all.every(p => p.style.visibility !== 'hidden')), 'stopped while paused, the board is as it was');
   const stoppedAt = await page.evaluate(() => chessReplay.length);
   await page.waitForTimeout(1600);
   check(who, (await page.evaluate(() => chessReplay.length)) === stoppedAt, 'unticking it stops it there');

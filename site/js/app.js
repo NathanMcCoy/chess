@@ -16,11 +16,12 @@ import {
 import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
 import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
-import { play, heard, volume, setVolume, audio } from './sound.js';
-import { judge, readBook, small } from './aura.js';
+import { play, heard, volume, setVolume, audio, hold } from './sound.js';
+import { judge, readBook, readOpenings, checkers, hype, peaks, small } from './aura.js';
 import { lookOf } from './boards/aurasigns.js';
-import { listen, paceFor, SIZES, LEAD } from './beats.js';
+import { listen, monoOf, paceFor, suited, SIZES } from './beats.js';
 import { auraFx } from './boards/aurafx.js';
+import { auraFilm } from './boards/aurafilm.js';
 
 const $ = id => document.getElementById(id);
 const COLOR_NAME = { w: 'White', b: 'Black' };
@@ -313,6 +314,7 @@ async function auraMove(s) {
     aura.mating = mode.inCheck(state) && !rules.legal(state).length;
     if (!cue && !aura.mating && !s.live) await wait(150);   // stepping through quickly: only where you stop is looked at
     if (!still()) return;
+    if (replaying.paused && !cue) return;   // looking about while it's paused
     const what = cue ? cue.what : auraFresh(await auraVerdict(line, states, wait(AURA_LATE_MS)), line);
     if (!what || !still()) return;
     if (!cue && what.kind !== 'mate') await wait(170 - (performance.now() - began));   // the piece lands first (on a mate, the animation brings it)
@@ -321,7 +323,8 @@ async function auraMove(s) {
     const clocks = cur.view.clocks, low = !!cur.you && !!clocks && s.live && playing() && clocks[cur.you] - (cur.view.running === cur.you ? performance.now() - cur.at : 0) < 20_000;
     aura.shown.push(what.kind);
     if (!cue) auraSound(what);
-    const over = fx.play(what, { orientation, camera: !low && !auraHeld, rate: cue?.rate });
+    const over = fx.play(what, { orientation, camera: !low && !auraHeld, rate: cue?.rate, rest: cue && !small(what) ? film.hand(cue.move) : null,
+      power: !cue ? 1 : small(what) ? 0.5 : Math.min(1.7, 0.4 + 0.8 * cue.move.hype + 0.6 * cue.move.drop) });
     await (small(what) ? wait(450) : over);   // the bot needn't wait out a small one
   } catch { /* an animation is never worth an error */ } finally {
     if (still() && aura.mating) { aura.mating = false; if (cur) render(); }
@@ -332,7 +335,7 @@ async function auraMove(s) {
 // song's speed: its beat is found, and each move lands on one (beats.js). The songs are the files in the server's
 // songs folder (server/songs.mjs); with none there, there's no replay.
 let songs = null;   // [{ file, title, and maybe artist, url, license, licenseUrl }], once asked for
-let lastSong = null;
+const lastSongs = [];   // the latest few played here
 const heardSongs = new Map();   // file -> a promise of { buffer, song, pace }
 async function findSongs() {
   songs = [];
@@ -347,9 +350,7 @@ function hearSong({ file }) {
       if (!r.ok) throw new Error('That song isn’t there any more.');
       // (decoding needs no permission to play sound, this way)
       const buffer = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await r.arrayBuffer());
-      const mono = Float32Array.from(buffer.getChannelData(0));
-      if (buffer.numberOfChannels > 1) { const right = buffer.getChannelData(1); for (let i = 0; i < mono.length; i++) mono[i] = (mono[i] + right[i]) / 2; }
-      const song = listen(mono, buffer.sampleRate);
+      const mono = monoOf(buffer), song = listen(mono, buffer.sampleRate);
       let sum = 0;
       for (let i = 0; i < mono.length; i += 16) sum += mono[i] ** 2;
       return { buffer, song, pace: paceFor(song), gain: Math.min(1, 0.17 / Math.sqrt((sum * 16) / mono.length || 1)) };   // every song about as loud
@@ -360,9 +361,20 @@ function hearSong({ file }) {
 // How fast each size of animation goes, for its blows to land on beats: the seconds they come at in it
 // (boards/aurafx.js), over the beats they should take
 const rateFor = (size, beat) => ({ small: Math.max(1, 0.8 / beat), blue: 1.5 / (beat * 1.95), gold: 0.725 / beat, mate: 2.65 / (4 * beat) })[size] || 1;
-const replaying = { on: false, run: 0, cue: null, player: null, log: [] };
+const replaying = { on: false, run: 0, cue: null, player: null, paused: null, stood: 0, log: [] };
+const film = auraFilm($('aura-stage'), { measure: () => board.measure?.() });
+globalThis.chessFilm = film;   // for the tests
 globalThis.chessReplay = replaying.log;   // for the tests: each move, its beat, when, and how late it was shown (ms)
 const replayText = text => { $('aura-replay-row').querySelector('span').textContent = text || 'Aura replay: watch the game to music'; };
+// The song for a game (its moves' sizes and hype): any whose drops all fall on good moves, the best
+// of them on one (or the three that come nearest), but not one of the last few played
+function pickSong(list) {
+  const ranked = suited(songs, list), good = ranked.length ? ranked.filter((r, i) => i < 3 || r.fits).map(r => r.song) : songs;
+  const fresh = good.filter(s => !lastSongs.includes(s)), from = fresh.length ? fresh : good, song = from[Math.floor(Math.random() * from.length)];
+  lastSongs.push(song);
+  if (lastSongs.length > 3) lastSongs.shift();
+  return song;
+}
 // The song and who made it, which most of their licences ask for: it stays up until you leave the game
 function creditSong({ title, artist, url, license, licenseUrl }) {
   const link = (text, to) => {
@@ -373,6 +385,17 @@ function creditSong({ title, artist, url, license, licenseUrl }) {
   };
   $('aura-song').replaceChildren('Song: ', link(title, url), ...(artist ? [` by ${artist}`] : []), ...(license ? [' (', link(license, licenseUrl), ')'] : []));
   $('aura-song').hidden = false;
+}
+let namesLoad = null;
+const openingNames = () => (namesLoad ||= fetch('/data/openings.json').then(r => r.json()).then(readOpenings).catch(() => { namesLoad = null; return () => null; }));
+// A move, as the film needs it: what moves where, what it takes (and on which square), and any check it gives
+function filmMove(line, states, n) {
+  const [from, to] = fromTo(line[n - 1]), before = new Chess(states[n - 1]), { type: piece, color } = before.get(from);
+  const passant = piece === 'p' && from[0] !== to[0] && !before.get(to);
+  const check = mode.inCheck(states[n]) ? checkers(states[n]) : [];
+  const king = check.length ? new Chess(states[n]).board().flat().find(p => p?.type === 'k' && p.color !== color).square : null;
+  const there = before.get(to), taken = passant ? 'p' : there && there.color !== color ? there.type : null;
+  return { from, to, piece, color, taken, takes: taken && (passant ? to[0] + from[1] : to), promotes: /[qrbn]$/.test(line[n - 1]), check, king, ply: n, all: line.length };
 }
 async function startReplay() {
   if (!mode.square || !result || !moves.length || replaying.on || !songs?.length) return;
@@ -385,6 +408,7 @@ async function startReplay() {
   if (view === null) view = 0;
   render();
   replayText('Aura replay: getting ready…');
+  const naming = openingNames();
   const sound = audio();   // now, while the press that asked for it still counts
   // Stockfish looks at the whole game, if it can within a few seconds: knowing where the great moves are lets them
   // have the best of the song. (Any it hasn't reached by then, it looks at while the replay goes.)
@@ -392,24 +416,31 @@ async function startReplay() {
   (async () => {
     for (let n = first + 1; n <= line.length && still(); n++) verdicts.set(n, await auraVerdict(line.slice(0, n), states.slice(0, n + 1)).catch(() => undefined));
   })();
-  let track;
-  const others = songs.length > 1 ? songs.filter(s => s !== lastSong) : songs, chosen = lastSong = others[Math.floor(Math.random() * others.length)];
+  // The song is chosen for the game, so Stockfish goes first
+  const begun = performance.now();
+  while (still() && verdicts.size < line.length - first && performance.now() - begun < 9000) await wait(40);
+  if (!still()) return;
+  const sizeOf = n => { const what = verdicts.get(n); return !what ? 'none' : small(what) ? 'small' : what.style; };
+  const facts = line.map((_, i) => filmMove(line, states, i + 1));
+  const listNow = () => { const all = peaks(facts.map((m, i) => hype({ what: verdicts.get(i + 1), takes: m.taken, check: m.check.length > 0 }))); return all.map((h, i) => ({ size: sizeOf(i + 1), hype: h })); };
+  let track, list = listNow();
+  const chosen = pickSong(list.slice(first));
   try { track = await hearSong(chosen); } catch (e) {
     if (still()) { stopReplay(); replayText(`Aura replay: that song wouldn’t play (${e.message || e})`); }
     return;
   }
-  const begun = performance.now();
-  while (still() && verdicts.size < line.length - first && performance.now() - begun < 6000) await wait(40);
   if (sound && sound.ctx.state !== 'running') await Promise.race([sound.ctx.resume().catch(() => {}), wait(400)]);
   if (!still()) return;
   replayText();
   creditSong(chosen);
   const { song, pace } = track;
-  const sizeOf = n => { const what = verdicts.get(n); return !what ? 'none' : small(what) ? 'small' : what.style; };
-  const from = pace.begin(line.slice(first).map((_, i) => sizeOf(first + i + 1)));
+  // Each move's beat, all planned together; planned again if you step elsewhere, or Stockfish catches up
+  let known = verdicts.size, plan = { ...pace.plan(list.slice(first)), first };
+  const { from } = plan;
   // The time is the audio clock's, so moves and music can't drift apart; without sound, the page's own
   const heard = sound?.ctx.state === 'running' ? sound.ctx : null;
-  const clock = heard ? () => heard.currentTime : () => performance.now() / 1000;
+  replaying.stood = 0;   // seconds spent paused, for the page's own (the audio clock stops by itself)
+  const clock = heard ? () => heard.currentTime : () => (replaying.paused?.at ?? performance.now() / 1000) - replaying.stood;
   const zero = clock() + 0.15 - pace.at(from), at = beat => zero + pace.at(beat), late = heard?.outputLatency || 0;   // (wireless headphones play late)
   if (heard) {
     const player = heard.createBufferSource(), volume = heard.createGain();
@@ -422,49 +453,114 @@ async function startReplay() {
     player.start(at(from), pace.at(from));
     replaying.player = { player, volume, ctx: heard };
   }
-  let beat = from + LEAD, blow = beat;
+  // Until a time on that clock, however long it's paused on the way
+  const until = async time => {
+    while (still()) {
+      if (replaying.paused) { await replaying.paused.over; continue; }
+      const left = time - clock();
+      if (left <= 0) return;
+      await wait(left * 1000);
+    }
+  };
+  // Which beat of the song is sounding now, for the film to move with
+  let count = from;
+  const beatNow = () => {
+    const time = clock() - late;
+    while (at(count + 1) <= time) count++;
+    return { n: count, phase: Math.min(1, Math.max(0, (time - at(count)) / (at(count + 1) - at(count)))), heat: pace.heat(count), drop: pace.isDrop(count) };
+  };
+  film.start({ orientation, seed: [...cur.id].reduce((a, c) => a + c.charCodeAt(0), 0) + Math.floor(Math.random() * 5), beat: beatNow });
+  $('aura-pause').hidden = false;
+  $('aura-pause').textContent = 'Pause';
+  // The opening's name goes up at the last position that has one
+  const nameOf = await Promise.race([naming, wait(500).then(() => () => null)]), named = states.map(fen => nameOf(fen)).reduce((last, name, n) => (name && n ? { name, n } : last), null);
+  if (!still()) return;
+  let beat = plan.on[0], blow = beat;
   while (still()) {
     // Shortly before: what's next, and which beat it's for, so its sounds can be ready
-    await wait((at(beat) - clock() - 0.4) * 1000);
+    await until(at(beat) - 0.4);
     if (!still()) return;
     const ply = shownPly();
     if (ply >= line.length) break;
     const what = auraFresh(verdicts.get(ply + 1) || null, line.slice(0, ply + 1)), size = sizeOf(ply + 1);
-    const on = pace.land(beat, size), lead = Math.max(0, at(on) - clock());
+    if (verdicts.size !== known || plan.on[ply - plan.first] === undefined || plan.on[ply - plan.first] < beat) { known = verdicts.size; list = listNow(); plan = { ...pace.plan(list.slice(ply), beat), first: ply }; }
+    const on = plan.on[ply - plan.first], lead = Math.max(0, at(on) - clock());
     blow = on + (SIZES[size].blow ?? 0);
-    await wait((lead - 0.4) * 1000);
+    const move = { ...facts[ply], size, hype: list[ply].hype, drop: pace.hit(blow) }, big = size === 'gold' || size === 'mate';
+    move.glow = what && !small(what) && size !== 'mate' ? lookOf(what).hot || (size === 'gold' ? '255,190,70' : '110,205,255') : null;
+    if (big && lead > 0.5) film.act(move, at(on) + late - clock());   // a great one is wound up for as long as there is
+    await until(at(on) - 0.4);
     if (!still()) return;
+    if (!(big && lead > 0.5) && shownPly() === ply) film.act(move, Math.max(0.05, at(on) + late - clock()));
     const due = b => Math.max(0, at(b) - clock());
     if (shownPly() === ply) {
       play(moveSound(line.slice(0, ply + 1)), due(on));
       if (size === 'gold' || size === 'mate') { play('aura-blow', due(on + 1)); play(size === 'mate' ? 'aura-last' : 'aura-blow', due(on + (size === 'mate' ? 4 : 2))); }
     }
-    await wait((at(on) + late - clock()) * 1000);
+    await until(at(on) + late);
     if (!still()) return;
-    if (shownPly() !== ply || explore) { beat = on + 1; continue; }   // you've stepped somewhere else: on from there
-    replaying.cue = { what, rate: rateFor(size, song.beat) };
-    replaying.log.push({ ply: ply + 1, beat: on, blow, at: +(at(on) - zero).toFixed(3), late: Math.round((clock() - at(on) - late) * 1000), size, kind: what?.kind || null, drop: pace.isDrop(blow) });
+    if (shownPly() !== ply || explore) { film.cut(); beat = on + 1; plan = { on: [], first: 0 }; continue; }   // you've stepped somewhere else: on from there
+    replaying.cue = { what, rate: rateFor(size, song.beat), move };
+    replaying.log.push({ ply: ply + 1, beat: on, blow, at: +(at(on) - zero).toFixed(3), late: Math.round((clock() - at(on) - late) * 1000), size, kind: what?.kind || null, hype: +move.hype.toFixed(2), drop: pace.isDrop(blow) });
+    film.land(move);
     show(ply + 1);
     replaying.cue = null;
-    beat = pace.next(on, size, ply, line.length);
+    if (named?.n === ply + 1 && ['none', 'small'].includes(size)) { const [first, ...rest] = named.name.split(': '); film.title(first, rest.join(': '), Math.min(4.2, Math.max(2.4, song.beat * 4))); }
+    beat = on + SIZES[size].beats;
   }
   if (!still()) return;
-  await wait((at(beat + (sizeOf(line.length) === 'mate' ? 0 : 3)) - clock()) * 1000);
+  // And how it ended
+  await until(at(beat) - (sizeOf(line.length) === 'mate' ? 0.3 : 0));
+  if (!still()) return;
+  film.title(result.reason === 'checkmate' ? 'Checkmate' : result.winner ? `${COLOR_NAME[result.winner]} wins` : 'Draw', result.reason === 'checkmate' ? `${COLOR_NAME[result.winner]} wins` : (REASONS[result.reason] || '').replace(/[.:].*$/, ''), 30);
+  await until(at(beat + 4));
   if (still()) stopReplay(2.5);
+}
+// Everything holds where it is: the song, the move in the air, the camera and any animation
+function pauseReplay(on = !replaying.paused) {
+  if (!replaying.on || $('aura-pause').hidden || on === !!replaying.paused) return;
+  if (on) {
+    let go;
+    replaying.paused = { at: performance.now() / 1000, over: new Promise(r => { go = r; }) };
+    replaying.paused.go = go;
+  } else { const { go, at } = replaying.paused; replaying.stood += performance.now() / 1000 - at; replaying.paused = null; go(); }
+  hold(on);
+  film.pause(on);
+  fx.pause(on);
+  $('aura-stage').classList.toggle('paused', on);
+  $('aura-pause').textContent = on ? 'Play' : 'Pause';
+}
+$('aura-pause').onclick = () => pauseReplay();
+// A press on the board does the same (it's a picture until the replay is over: its squares aren't where they look)
+for (const type of ['pointerdown', 'mousedown', 'touchstart', 'contextmenu', 'click']) {
+  addEventListener(type, e => {
+    if (!replaying.on || !$('aura-stage').contains(e.target)) return;
+    e.stopImmediatePropagation();
+    if (type === 'contextmenu') e.preventDefault();
+    if (type === 'click') pauseReplay();
+  }, { capture: true });
 }
 function stopReplay(fade = 0.3) {
   if (!replaying.on) return;
+  const wasPaused = replaying.paused;
   replaying.run++;
   replaying.on = false;
   replaying.cue = null;
+  replaying.paused = null;
+  wasPaused?.go();
+  film.stop();
+  $('aura-stage').classList.remove('paused');
+  $('aura-pause').hidden = true;
   if (replaying.player) {
     const { player, volume, ctx } = replaying.player, t = ctx.currentTime;
     volume.gain.cancelScheduledValues(t);
     volume.gain.setValueAtTime(volume.gain.value, t);
     volume.gain.linearRampToValueAtTime(0, t + fade);
+    if (wasPaused) volume.disconnect();
     player.stop(t + fade + 0.05);
     replaying.player = null;
   }
+  hold(false);
   $('aura-replay').checked = false;
   replayText();
   stopEngines('aura');
@@ -472,7 +568,7 @@ function stopReplay(fade = 0.3) {
   if (cur) render();
 }
 $('aura-replay').onchange = e => (e.target.checked ? startReplay() : stopReplay());
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopReplay(); });   // timers sleep in a hidden page
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if ($('aura-pause').hidden) stopReplay(); else pauseReplay(true); } });   // timers sleep in a hidden page
 let auraHeld = false;   // a press on the board not yet let go
 $('aura-stage').addEventListener('pointerdown', () => { auraHeld = true; });
 for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { auraHeld = false; }, { capture: true });
@@ -1414,6 +1510,7 @@ $('last').onclick = () => show(Infinity);
 $('moves').onclick = e => { const b = e.target.closest('button[data-ply]'); if (b) { explore = null; show(Number(b.dataset.ply)); } };
 document.addEventListener('keydown', e => {
   if (!cur || document.querySelector('dialog[open]') || e.target.closest('input, textarea, select, summary')) return;
+  if (e.key === ' ' && replaying.on && !e.target.closest('button, a')) { e.preventDefault(); pauseReplay(); return; }
   const keys = { ArrowLeft: () => show(shownPly() - 1), ArrowRight: () => show(shownPly() + 1), Home: () => (explore ? leaveLine() : show(0)), End: () => show(Infinity) };
   if (keys[e.key]) { e.preventDefault(); keys[e.key](); }
 });

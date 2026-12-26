@@ -7,6 +7,7 @@
 //                followed by the move's own ('aura-royal') or the mate's ending ('aura-chains')
 //   volume(), setVolume(0-100)   kept in this browser; 50 unless changed, 0 is silent
 //   audio()      { ctx, out } to play something longer through the same volume (the aura replay's song); null: no sound
+//   hold(on)     everything stops where it is, and goes on from there (the replay's pause)
 //   heard        the names played so far, newest last (the tests read it)
 const KEY = 'chess.volume.v1';
 let level = 50;
@@ -36,17 +37,30 @@ function context() {
   return ctx;
 }
 // The ear hears loudness roughly as the square of the slider: 50 is the sounds as made, 100 four times that
-function applyLevel() { if (master) master.gain.value = (level / 50) ** 2; }
+function applyLevel() { if (master && !held) master.gain.value = (level / 50) ** 2; }
 // The first press anywhere lets audio play from then on
 function unlock() {
   const c = context();
-  if (c && c.state === 'suspended') c.resume().catch(() => {});
+  if (c && !held && c.state === 'suspended') c.resume().catch(() => {});
+}
+let held = false, holding = 0;
+export function hold(on) {
+  if (held === on) return;
+  held = on;
+  clearTimeout(holding);
+  if (!ctx) return;
+  // Down over a moment first, or it would click
+  master.gain.cancelScheduledValues(ctx.currentTime);
+  if (on) {
+    master.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
+    holding = setTimeout(() => ctx.suspend().catch(() => {}), 60);
+  } else ctx.resume().then(() => { if (!held) { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime((level / 50) ** 2, ctx.currentTime, 0.012); } }).catch(() => {});
 }
 for (const type of ['pointerdown', 'keydown']) addEventListener(type, unlock, { capture: true, passive: true });
 
 export function audio() {
   const c = context();
-  if (c?.state === 'suspended') c.resume().catch(() => {});
+  if (!held && c?.state === 'suspended') c.resume().catch(() => {});
   return c && { ctx: c, out: master };
 }
 export const volume = () => level;

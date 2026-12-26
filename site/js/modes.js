@@ -73,6 +73,8 @@ function squareBoard(root, onMove) {
     cancelPremove() { cg.cancelPremove(); },
     playPremove() { cg.playPremove(); },
     redraw() { cg.redrawAll(); },
+    // Where it is, taken now (before a camera zooms in on it: chessground sizes its pieces by this)
+    measure() { cg.state.dom.bounds.clear(); cg.state.dom.bounds(); },
   };
 }
 

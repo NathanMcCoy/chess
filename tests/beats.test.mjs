@@ -1,7 +1,7 @@
 // The aura replay's pacing (site/js/beats.js): hearing a song's beat, and fitting a game to it
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { listen, paceFor, SIZES, LEAD } from '../site/js/beats.js';
+import { fromChart, listen, paceFor, SIZES, suited, toChart } from '../site/js/beats.js';
 import { makeTune } from './tune.mjs';
 
 const RATE = 22050;
@@ -25,9 +25,8 @@ test('and in a swung song, on the beat, not the bass note after it', () => {
 
 const made = (bpm, more) => listen(makeTune({ bpm, seconds: 60, drop: 32, start: 0.2, rate: RATE, ...more }), RATE);
 function playOut(song, sizes) {
-  const pace = paceFor(song);
-  let beat = pace.begin(sizes) + LEAD;
-  return sizes.map((size, n) => { const on = pace.land(beat, size); beat = pace.next(on, size, n, sizes.length); return { size, on, at: pace.at(on), blow: on + (SIZES[size].blow ?? 0) }; });
+  const pace = paceFor(song), plan = pace.plan(sizes.map(size => ({ size, hype: { mate: 1, gold: 0.9, blue: 0.4 }[size] || 0.04 })));
+  return sizes.map((size, n) => ({ size, on: plan.on[n], at: pace.at(plan.on[n]), blow: plan.on[n] + (SIZES[size].blow ?? 0) }));
 }
 
 test('at any tempo, plain moves come at about the video’s pace', () => {
@@ -53,6 +52,31 @@ test('the mate lands on the drop when the song allows, and great moves on a bar'
   for (const m of playOut(song, [...Array(9).fill('none'), 'gold', ...Array(7).fill('small'), 'gold', 'none', 'mate'])) {
     if (m.size === 'gold' || m.size === 'mate') assert.ok(pace.isBar(m.blow) || pace.isDrop(m.blow), `${m.size} at ${m.blow}`);
   }
+});
+
+test('drops go to the moves that deserve them, and none is spent on nothing', () => {
+  // Two songs: one with a drop early on, one with it late. Whichever is played, it falls on the sacrifice
+  for (const drop of [24, 70]) for (const where of [6, 18, 33]) {
+    const song = made(100, { seconds: 90, drop }), pace = paceFor(song), moves = Array.from({ length: 40 }, (_, n) => ({ size: n === where ? 'gold' : 'none', hype: n === where ? 0.9 : 0.04 }));
+    const plan = pace.plan(moves), blow = plan.on[where] + SIZES.gold.blow;
+    assert.ok(pace.isDrop(blow) && plan.fits, `drop ${drop}, move ${where}: ${plan.on}`);
+    plan.on.forEach((b, n) => assert.ok(n === where || !pace.isDrop(b), `nothing much on the drop at ${b}`));
+    plan.on.slice(1).forEach((b, i) => assert.ok(b - plan.on[i] >= SIZES[moves[i].size].beats, 'no move on top of the one before'));
+  }
+});
+
+test('planned again in the middle, it goes on from the beat it is at', () => {
+  const pace = paceFor(made(100, { seconds: 90 })), plan = pace.plan([{ size: 'none', hype: 0.04 }, { size: 'gold', hype: 0.9 }, { size: 'none', hype: 0.04 }], 57);
+  assert.ok(plan.on[0] >= 57 && plan.on[0] <= 59 && plan.on[2] >= plan.on[1] + 4, plan.on.join());
+  assert.deepEqual(pace.plan([]).on, []);
+});
+
+test('the song is chosen for the game, from its chart alone', () => {
+  const moves = Array.from({ length: 30 }, (_, n) => ({ size: n === 29 ? 'mate' : 'none', hype: n === 29 ? 1 : 0.04 }));
+  const flat = { title: 'no drop', chart: toChart(made(100, { seconds: 60, drop: 500 })) }, good = { title: 'a drop', chart: toChart(made(100, { seconds: 60, drop: 40 })) };
+  assert.equal(fromChart(good.chart).drops.length > 0, true);
+  const [first, second] = suited([flat, { title: 'no chart' }, good], moves);
+  assert.ok(first.song === good && first.fits && second.song === flat && !second.fits);
 });
 
 test('a game longer than the song goes round again, in time', () => {
