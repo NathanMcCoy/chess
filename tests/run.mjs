@@ -304,9 +304,18 @@ async function flow(page, who, { touch, mouse, freshPage }) {
     await page.mouse.click(a.x, a.y, { button: 'right', delay: 80 });
     await page.waitForTimeout(50);
     check(who, await page.locator('#board svg.cg-shapes circle').count() >= 1, 'a right-click circles a square');
+    // (cleared on the next screen refresh after the press, which on a busy computer can take more than a moment)
+    await page.evaluate(() => {
+      globalThis.cleared = null;
+      addEventListener('mousedown', () => {
+        const pressed = performance.now();
+        const look = () => { if (!document.querySelector('#board svg.cg-shapes :is(line, circle)')) cleared = Math.round(performance.now() - pressed); else requestAnimationFrame(look); };
+        look();
+      }, { once: true, capture: true });
+    });
     await page.mouse.click(board.x + 5, board.y + 5, { delay: 80 });
-    await page.waitForTimeout(50);
-    check(who, await page.locator('#board svg.cg-shapes line, svg.cg-shapes circle').count() === 0, 'a click clears them');
+    const cleared = await page.waitForFunction(() => cleared !== null, null, { timeout: 2000 }).then(() => page.evaluate(() => cleared), () => null);
+    check(who, cleared !== null && await page.locator('#board svg.cg-shapes line, #board svg.cg-shapes circle').count() === 0, 'a click clears them', `after ${cleared} ms`);
   }
 
   // Watched from Live games (Being played) by someone else, who can turn on the bar and Stockfish's lines
@@ -1451,10 +1460,24 @@ async function auraFlow(page, who, { touch }) {
   await page.waitForTimeout(700);
   check(who, (await moving()) !== 'none' && await page.locator('.aura-pieces piece.queen.black.hero').count() === 1, 'the camera moves in on the mating queen', await moving());
   check(who, (await page.locator('.aura-earned').getAttribute('data-name')).length > 0 && (await page.locator('#aura-stage').getAttribute('data-end')).length > 0, 'the checkmate has its ending, named');
-  const counting = page.waitForFunction(() => { const e = document.querySelector('.aura-earned'); return e.checkVisibility() && e.textContent === '+80,000 AURA'; }, null, { timeout: 5000 }).then(() => true, () => false);   // (from before the screenshot, which holds the page up)
+  // The count is full for its last second only, and a screenshot holds the page up: so that comes after
+  await page.evaluate(() => {
+    globalThis.drawn = { counts: [], gap: 0 };
+    let last = performance.now();
+    const look = () => {
+      const now = performance.now(), e = document.querySelector('.aura-earned');
+      drawn.gap = Math.max(drawn.gap, Math.round(now - last));
+      last = now;
+      if (e.checkVisibility() && drawn.counts.at(-1) !== e.textContent) drawn.counts.push(e.textContent);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  const counted = await page.waitForFunction(() => drawn.counts.at(-1) === '+80,000 AURA', null, { timeout: 5000 }).then(() => true, () => false);
+  const extra = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), before = await page.evaluate(() => { const was = { ...drawn }; drawn.gap = 0; return was; });
   await screenshot(page, `${SHOTS}${who}-mate.png`);
-  const counted = await counting, extra = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-  check(who, counted && extra <= 0, 'the aura earned is counted up over the page, which gets no wider', `counted: ${counted}, ${extra}px over`);
+  const held = await page.evaluate(() => drawn.gap);
+  check(who, counted && extra <= 0, 'the aura earned is counted up over the page, which gets no wider', `${before.counts.join(' ')}; longest wait for a frame ${before.gap} ms, ${held} ms with the screenshot; ${extra}px over`);
   await page.locator('#gameover:not([hidden])').waitFor();
   check(who, (await moving()) === 'none' && await page.locator('.aura-layer').isHidden(), 'then the board is back as it was, with the result', await moving());
   check(who, await page.locator('.aura-page').isHidden(), 'and nothing is left over the page');
