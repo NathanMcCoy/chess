@@ -279,7 +279,7 @@ export function auraFx(stage) {
           c.beginPath(); c.moveTo(px, py); c.lineTo(px - vx * slow * 0.035 - 1, py - vy * slow * 0.035 - 1); c.stroke();
         }
       }
-      const count = Math.round((total * ease((s - slammed) / 0.7)) / 100) * 100;
+      const count = slow ? total : Math.round((total * ease((s - slammed) / 0.7)) / 100) * 100;   // (too few frames to count in: the total at once)
       earned.textContent = `+${count.toLocaleString('en-CA')} AURA`;
     }
 

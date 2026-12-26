@@ -307,15 +307,17 @@ async function flow(page, who, { touch, mouse, freshPage }) {
     // (cleared on the next screen refresh after the press, which on a busy computer can take more than a moment)
     await page.evaluate(() => {
       globalThis.cleared = null;
-      addEventListener('mousedown', () => {
-        const pressed = performance.now();
+      globalThis.pressedOn = 'no press arrived';
+      addEventListener('mousedown', e => {
+        const pressed = performance.now(), r = document.querySelector('#board').getBoundingClientRect();
+        pressedOn = `pressed ${e.target.tagName}.${e.target.className?.baseVal ?? e.target.className} at ${Math.round(e.clientX - r.left)},${Math.round(e.clientY - r.top)} of the board, selected: ${[...document.querySelectorAll('#board .selected')].map(x => x.cgKey || x.className).join() || 'nothing'}`;
         const look = () => { if (!document.querySelector('#board svg.cg-shapes :is(line, circle)')) cleared = Math.round(performance.now() - pressed); else requestAnimationFrame(look); };
         look();
       }, { once: true, capture: true });
     });
     await page.mouse.click(board.x + 5, board.y + 5, { delay: 80 });
     const cleared = await page.waitForFunction(() => cleared !== null, null, { timeout: 2000 }).then(() => page.evaluate(() => cleared), () => null);
-    check(who, cleared !== null && await page.locator('#board svg.cg-shapes line, #board svg.cg-shapes circle').count() === 0, 'a click clears them', `after ${cleared} ms`);
+    check(who, cleared !== null && await page.locator('#board svg.cg-shapes line, #board svg.cg-shapes circle').count() === 0, 'a click clears them', `after ${cleared} ms; ${await page.evaluate(() => `${pressedOn}; ${document.querySelector('#status')?.textContent}`)}`);
   }
 
   // Watched from Live games (Being played) by someone else, who can turn on the bar and Stockfish's lines
