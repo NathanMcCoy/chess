@@ -220,7 +220,10 @@
         <button type="button" id="last" aria-label="Latest move" title="Latest move (End)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
       </div>
 
-      <label class="switch" id="aura-replay-row" hidden><input type="checkbox" id="aura-replay"><span>Aura replay: watch the game to music</span></label>
+      <div id="aura-replay-row" class="replay-row" hidden>
+        <label class="switch"><input type="checkbox" id="aura-replay"><span>Aura replay: watch the game to music</span></label>
+        <button type="button" id="aura-pause" hidden>Pause</button>
+      </div>
       <p id="aura-song" class="aura-song" hidden></p>
 
       <section id="review" class="review" hidden aria-label="Game review">

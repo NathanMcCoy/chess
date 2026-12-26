@@ -12,7 +12,9 @@
 //
 //   <div class="aura-stage"> (clips)  >  <div class="aura-cam"> (the camera)  >  the board
 //
-// play(what, { orientation, camera, rate }) shows one (rate: how fast, to land on a song's beat), and resolves when it's over; stop() ends it at once.
+// play(what, { orientation, camera, rate, rest }) shows one (rate: how fast, to land on a song's beat; rest: where the
+// replay's own camera is, and where it wants it after, see aurafilm.js), and resolves when it's over; stop() ends it at
+// once, pause(on) holds it.
 // The board underneath is never changed, so a move can arrive meanwhile. While the camera has moved,
 // squares aren't where they look: a press on the board then just ends the animation.
 import { lookOf, sign } from './aurasigns.js';
@@ -69,6 +71,24 @@ export function auraFx(stage) {
   let now = null;      // what's playing: { done, moves: [Animation], frame, timer, camera }
   let swallow = false; // the press that ended an animation does nothing else
 
+  // Held, or let go again from where it was
+  function pause(on) {
+    if (!now || !!now.held === on) return;
+    const t = performance.now();
+    if (on) {
+      now.held = t;
+      clearTimeout(now.timer);
+      cancelAnimationFrame(now.frame);
+      for (const a of now.moves) a.pause();
+    } else {
+      now.began += t - now.held;
+      now.held = 0;
+      for (const a of now.moves) a.play();
+      now.timer = setTimeout(stop, now.began + now.long - t);
+      now.draw();
+    }
+  }
+
   function stop() {
     if (!now) return;
     const n = now;
@@ -91,7 +111,7 @@ export function auraFx(stage) {
     stage.addEventListener(type, e => { if (swallow) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); } }, { capture: true, passive: false });
   }
 
-  function play(what, { orientation = 'w', camera = true, rate = 1 } = {}) {
+  function play(what, { orientation = 'w', camera = true, rate = 1, rest = null } = {}) {
     stop();
     const size = cam.clientWidth;
     if (!size || document.hidden) return Promise.resolve();
@@ -176,7 +196,8 @@ export function auraFx(stage) {
     if (camera) {
       // Looking at a point (in squares), most of the way to putting it in the middle
       const pose = (x, y, zoom, tilt, dx = 0, dy = 0) => ({ transform: `translate(${((4 - x) * 0.8 * zoom * 12.5 + dx).toFixed(2)}%, ${((4 - y) * 0.8 * zoom * 12.5 + dy).toFixed(2)}%) rotate(${tilt}deg) scale(${zoom})` });
-      const home = { transform: 'translate(0%, 0%) rotate(0deg) scale(1)' };
+      const home = rest ? pose(rest.x, rest.y, rest.zoom, rest.tilt) : { transform: 'translate(0%, 0%) rotate(0deg) scale(1)' };
+      const first = rest ? { transform: rest.start } : home;   // (from wherever the replay's camera is)
       const jolt = (x, y, z, tilt, when, size) => [[size, -size], [-size, size * 0.6], [size * 0.4, size * 0.3]].map(([dx, dy], i) => ({ ...pose(x, y, z, tilt, dx, dy), offset: t(when + i * 0.04) }));
       const back = 'cubic-bezier(.6,0,.3,1)', push = 'cubic-bezier(.2,.9,.25,1)';
       // Everything the move is about, in view together: the middle of it, and how close that lets the camera
@@ -184,25 +205,27 @@ export function auraFx(stage) {
       const span = i => [Math.min(...seen.map(p => p[i])), Math.max(...seen.map(p => p[i]))], [x0, x1] = span(0), [y0, y1] = span(1);
       const wx = (x0 + x1) / 2, wy = (y0 + y1) / 2, wz = clamp(8 / (Math.max(x1 - x0, y1 - y0) + 2.5), 1.12, 2.4);
       if (gold && look.camera === 'wide') {
-        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.5, 4, 0.12, 2.5), { ...pose(cx, cy, 1.6, 3), offset: t(IGNITE), easing: push },
+        run(cam, [{ ...first, easing: push }, ...jolt(cx, cy, 1.5, 4, 0.12, 2.5), { ...pose(cx, cy, 1.6, 3), offset: t(IGNITE), easing: push },
           ...jolt(wx, wy, wz, -6, IGNITE + 0.3, 5), { ...pose(wx, wy, wz * 1.05, 2), offset: t(IGNITE + 0.95) }, ...jolt(wx, wy, wz * 1.1, 6, IGNITE + 1, 5), { ...pose(wx, wy, wz * 1.05, 9), offset: outAt, easing: back }, home]);
       } else if (gold && look.camera === 'slow') {
         // Holding its breath, then the jolt as the ice breaks
-        run(cam, [{ ...home, easing: 'ease-out' }, { ...pose(cx, cy, 1.5, 0), offset: t(0.3), easing: 'linear' }, { ...pose(cx, cy, 2.3, -5), offset: t(IGNITE + 0.98) },
+        run(cam, [{ ...first, easing: 'ease-out' }, { ...pose(cx, cy, 1.5, 0), offset: t(0.3), easing: 'linear' }, { ...pose(cx, cy, 2.3, -5), offset: t(IGNITE + 0.98) },
           ...jolt(cx, cy, 1.6, 4, IGNITE + 1, 7), { ...pose(cx, cy, 1.5, 2), offset: outAt, easing: back }, home]);
       } else if (gold && look.camera === 'roll') {
         // Right round, once
-        run(cam, [{ ...home, easing: push }, { ...pose(cx, cy, 1.6, 0), offset: t(IGNITE), easing: 'ease-in-out' }, { ...pose(cx, cy, 2.4, 200), offset: t(IGNITE + 0.95), easing: 'ease-out' },
-          { ...pose(cx, cy, 2.1, 345), offset: outAt, easing: back }, { transform: 'translate(0%, 0%) rotate(360deg) scale(1)' }]);
+        // (turning about the square, not the board's middle: the piece stays in the picture)
+        const about = (x, y, zoom, turn, straight = 0) => { const a = (-straight * Math.PI) / 180, dx = (4 - x) * 10, dy = (4 - y) * 10; return { transform: `rotate(${turn}deg) scale(${zoom}) translate(${(dx * Math.cos(a) - dy * Math.sin(a)).toFixed(3)}%, ${(dx * Math.sin(a) + dy * Math.cos(a)).toFixed(3)}%)` }; };
+        run(cam, [{ ...first, easing: push }, { ...about(cx, cy, 1.6, 0), offset: t(IGNITE), easing: 'ease-in-out' }, { ...about(cx, cy, 2.4, 200), offset: t(IGNITE + 0.95), easing: 'ease-out' },
+          { ...about(cx, cy, 2.1, 345), offset: outAt, easing: back }, rest ? about(rest.x, rest.y, rest.zoom, rest.tilt + 360, rest.tilt) : about(4, 4, 1, 360)]);
       } else if (gold) {
-        run(cam, [{ ...home, easing: push }, ...jolt(cx, cy, 1.7, 4, 0.12, 2.5), { ...pose(cx, cy, 1.75, 3), offset: t(IGNITE), easing: push },
+        run(cam, [{ ...first, easing: push }, ...jolt(cx, cy, 1.7, 4, 0.12, 2.5), { ...pose(cx, cy, 1.75, 3), offset: t(IGNITE), easing: push },
           ...jolt(cx, cy, 2.7, 11, IGNITE + 0.3, 5), { ...pose(cx, cy, 2.6, 3), offset: t(IGNITE + 0.95) }, ...jolt(cx, cy, 2.95, -9, IGNITE + 1, 4), { ...pose(cx, cy, 2.8, -13), offset: outAt, easing: back }, home]);
       } else if (mate) {
         // Following the piece in, then both it and the king (from further back the further apart they
         // are), then the king
         const [kc, kr] = at(what.king), kx = kc + 0.5, ky = kr + 0.5;
         const mx = (cx + kx) / 2, my = (cy + ky) / 2, z = clamp(8 / (Math.max(Math.abs(kx - cx), Math.abs(ky - cy)) + 2.5), 1.12, 1.9);
-        run(cam, [{ ...home, easing: 'ease-in-out' }, { ...pose((fromCol + 0.5 + cx) / 2, (fromRow + 0.5 + cy) / 2, 1.3, -4), offset: t(LAND * 0.5), easing: 'ease-in' },
+        run(cam, [{ ...first, easing: 'ease-in-out' }, { ...pose((fromCol + 0.5 + cx) / 2, (fromRow + 0.5 + cy) / 2, 1.3, -4), offset: t(LAND * 0.5), easing: 'ease-in' },
           ...jolt(mx, my, z, 10, LAND, 5), { ...pose(mx, my, z * 1.04, -9), offset: t(CHAINS[0]) }, { ...pose(mx, my, z * 1.08, 9), offset: t(CRACK), easing: 'ease-in' },
           { ...pose((mx + kx) / 2, (my + ky) / 2, z * 1.25, 2), offset: t(SHATTER - 0.02) }, ...jolt(mx, my, z * 1.1, 9, SHATTER + 0.03, 7), { ...pose(mx, my, z, 5), offset: outAt, easing: back }, home]);
       } else {
@@ -211,10 +234,10 @@ export function auraFx(stage) {
         const both = marked.length > 0, z = both ? Math.min(wz, 1.7) : 1.6, [x, y] = both ? [wx, wy] : [cx, cy], lean = (col + row) % 2 ? 1 : -1;
         const [ax, ay] = both ? at(marked[0].square).map(v => v + 0.5) : [cx, cy], out = { ...home };
         run(cam, [
-          [{ ...home, easing: push }, ...jolt(x, y, z, 7 * lean, 0.2, 1.8), { ...pose(x, y, z * 1.06, -3 * lean), offset: outAt, easing: back }, out],
-          [{ ...home, easing: push }, ...jolt(ax, ay, 2.3, -5 * lean, 0.16, 2.6), { ...pose(ax, ay, 2.2, 2), offset: t(0.6), easing: 'ease-in-out' }, { ...pose(x, y, z, 5 * lean), offset: outAt, easing: back }, out],
-          [{ ...home, easing: push }, { ...pose(fromCol + 0.5, fromRow + 0.5, 1.7, 0), offset: t(0.12), easing: 'ease-in' }, ...jolt(cx, cy, 1.9, 6 * lean, 0.32, 2.4), { ...pose(ax, ay, 1.9, -6 * lean), offset: outAt, easing: back }, out],
-          [{ ...home, easing: push }, { ...pose(x, y, z * 0.95, -11 * lean), offset: t(0.25), easing: 'linear' }, { ...pose(x, y, z * 1.15, 10 * lean), offset: outAt, easing: back }, out],
+          [{ ...first, easing: push }, ...jolt(x, y, z, 7 * lean, 0.2, 1.8), { ...pose(x, y, z * 1.06, -3 * lean), offset: outAt, easing: back }, out],
+          [{ ...first, easing: push }, ...jolt(ax, ay, 2.3, -5 * lean, 0.16, 2.6), { ...pose(ax, ay, 2.2, 2), offset: t(0.6), easing: 'ease-in-out' }, { ...pose(x, y, z, 5 * lean), offset: outAt, easing: back }, out],
+          [{ ...first, easing: push }, { ...pose(fromCol + 0.5, fromRow + 0.5, 1.7, 0), offset: t(0.12), easing: 'ease-in' }, ...jolt(cx, cy, 1.9, 6 * lean, 0.32, 2.4), { ...pose(ax, ay, 1.9, -6 * lean), offset: outAt, easing: back }, out],
+          [{ ...first, easing: push }, { ...pose(x, y, z * 0.95, -11 * lean), offset: t(0.25), easing: 'linear' }, { ...pose(x, y, z * 1.15, 10 * lean), offset: outAt, easing: back }, out],
         ][(what.turn || 0) % 4]);
       }
     }
@@ -314,7 +337,6 @@ export function auraFx(stage) {
     const signs = { cx, cy, fx: fromCol + 0.5, fy: fromRow + 0.5, king: at(what.king).map(v => v + 0.5), targets: lit.map(([c, r]) => [c + 0.5, r + 0.5]),
       bits: Array.from({ length: 200 }, () => [Math.random(), Math.random(), Math.random()]), hot: look.hot, core: look.core };
     const chained = mate && what.end === 'chains', cracked = chained || (mate && ['beam', 'smite'].includes(what.end));
-    const began = performance.now();
     let frames = 0;
 
     // Whether a chain from that way would lie across the mating piece
@@ -388,7 +410,7 @@ export function auraFx(stage) {
 
     function draw() {
       if (!now) return;
-      const s = ((performance.now() - began) / 1000) * rate;
+      const s = ((performance.now() - now.began) / 1000) * rate;
       frames++;
       if (!slow && !small && s > 0.35 && (frames / s) * rate < 24) {
         slow = true;
@@ -512,10 +534,10 @@ export function auraFx(stage) {
     }
 
     return new Promise(done => {
-      now = { done, moves, camera, frame: 0, timer: setTimeout(stop, ms / rate) };
+      now = { done, moves, camera, frame: 0, held: 0, began: performance.now(), long: ms / rate, draw, timer: setTimeout(stop, ms / rate) };
       draw();
     });
   }
 
-  return { play, stop, get playing() { return !!now; } };
+  return { play, stop, pause, get playing() { return !!now; } };
 }

@@ -60,6 +60,29 @@ export function readBook({ positions }) {
   return fen => known.has(positionHash(fen));
 }
 
+// The openings' names (data/openings.json, from the same list): fen -> "Sicilian Defense: Najdorf Variation"
+export function readOpenings({ names }) {
+  const known = new Map(Object.entries(names).flatMap(([name, at]) => at.match(/.{8}/g).map(h => [h, name])));
+  return fen => known.get(positionHash(fen)) || null;
+}
+
+// The squares of the pieces giving check to the side to move
+export function checkers(fen) {
+  const board = new Chess(fen).board(), turn = fen.split(' ')[1], all = board.flat().filter(Boolean);
+  const spot = sq => [sq.charCodeAt(0) - 97, Number(sq[1]) - 1], king = all.find(p => p.type === 'k' && p.color === turn);
+  if (!king) return [];
+  const [kx, ky] = spot(king.square), taken = new Set(all.map(p => p.square));
+  return all.filter(p => {
+    if (p.color === turn) return false;
+    const [x, y] = spot(p.square), dx = kx - x, dy = ky - y, ax = Math.abs(dx), ay = Math.abs(dy);
+    if (p.type === 'n') return ax * ay === 2;
+    if (p.type === 'p') return ax === 1 && dy === (p.color === 'w' ? 1 : -1);
+    if (p.type === 'k' || !((ax === ay && p.type !== 'r') || (!(dx && dy) && p.type !== 'b'))) return false;
+    for (let i = 1; i < Math.max(ax, ay); i++) if (taken.has(String.fromCharCode(97 + x + Math.sign(dx) * i) + (y + Math.sign(dy) * i + 1))) return false;
+    return true;
+  }).map(p => p.square);
+}
+
 // What the side to move wins by capturing on a square, if both sides trade there sensibly
 function winsOn(fen, square, moves = new Chess(fen).moves({ verbose: true })) {
   const takes = moves.filter(m => m.to === square && m.captured);
