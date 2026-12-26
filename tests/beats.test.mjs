@@ -17,6 +17,12 @@ for (const bpm of [70, 87.8, 100, 117.3, 128, 140, 174]) test(`hears the beat at
   assert.ok(song.drops.some(d => Math.abs(song.times[d] - drop) < 0.05), `the drop at ${drop}: ${song.drops.map(d => song.times[d])}`);
 });
 
+test('and in a swung song, on the beat, not the bass note after it', () => {
+  const own = 60 / 87.8, song = listen(makeTune({ bpm: 87.8, seconds: 50, drop: 200, start: 0.31, rate: RATE, swing: true }), RATE);
+  const off = song.times.map(t => { const x = (t - 0.31) / own; return Math.abs(x - Math.round(x)) * own; });
+  assert.ok(Math.max(...off.slice(2, -2)) < 0.03, `${Math.max(...off.slice(2, -2))}`);
+});
+
 const made = (bpm, more) => listen(makeTune({ bpm, seconds: 60, drop: 32, start: 0.2, rate: RATE, ...more }), RATE);
 function playOut(song, sizes) {
   const pace = paceFor(song);

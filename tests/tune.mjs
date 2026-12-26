@@ -1,6 +1,6 @@
 // A made-up song for the tests: hats and a quiet tune at first, then at the drop (counted in beats) a kick on
 // every beat, a deep bass, claps. makeTune gives its samples, toWav a file of them.
-export function makeTune({ bpm = 100, seconds = 40, drop = 32, start = 0, rate = 22050 } = {}) {
+export function makeTune({ bpm = 100, seconds = 40, drop = 32, start = 0, rate = 22050, swing = false } = {}) {
   const out = new Float32Array(Math.floor(seconds * rate)), beat = 60 / bpm;
   let seed = 7;
   const noise = () => { seed = (seed * 16807) % 2147483647; return (seed / 2147483647) * 2 - 1; };
@@ -8,6 +8,9 @@ export function makeTune({ bpm = 100, seconds = 40, drop = 32, start = 0, rate =
   for (let b = 0; start + b * beat < seconds; b++) {
     const t = start + b * beat, full = b >= drop;
     for (const half of [0, 0.5]) add(t + half * beat, 0.04, x => noise() * (half ? 0.05 : 0.09) * Math.exp(-x * 90));
+    // Swung: quick notes a third and five sixths of the way through, with the bass on the first
+    if (swing) for (const [at, loud] of [[1 / 3, 0.07], [5 / 6, 0.05]]) add(t + at * beat, 0.04, x => noise() * loud * Math.exp(-x * 90));
+    if (swing) add(t + beat / 3, 0.15, x => Math.sin(2 * Math.PI * 70 * x) * 0.12 * Math.exp(-x * 15));
     add(t, 0.3, x => Math.sin(2 * Math.PI * [220, 262, 330, 294][b % 4] * x) * 0.08 * Math.exp(-x * 8));
     if (!full) { if (b % 4 === 0) add(t, 0.15, x => Math.sin(2 * Math.PI * 80 * x) * 0.15 * Math.exp(-x * 20)); continue; }
     add(t, 0.25, x => Math.sin(2 * Math.PI * (50 * x + 6 * (1 - Math.exp(-x * 30)))) * 0.6 * Math.exp(-x * 14));
