@@ -8,6 +8,8 @@
 //
 // auraFilm(stage, { measure }) -> start({ orientation, seed, beat }), act(move, lead), land(move), hand(move),
 // title(big, small, seconds), pause(on), stop(). It all runs on one clock of its own, which stops for a pause.
+//   Every move has its `hype` (0 to 1), and `drop` (0 to 1) if it lands on one of the song's: the quiet ones are filmed
+//   quietly, and everything that can go up goes up for the others, dying away over the few moves after
 //   beat()   { phase: 0 to 1 since the last beat, n: which, heat: 0 to 1, drop } of the song, now
 //   act      a move is coming, landing in `lead` seconds: { from, to, piece, color, takes, size, king, ply, all }
 //   land     it has: { ...the same, check: [the squares giving check], glow: "r,g,b" of a great one's light }
@@ -39,16 +41,17 @@ export const shot = ({ x, y, zoom, tilt, pitch = 0, drop = 0 }) => {
 };
 
 // How to film a move: which shot, after the last one. Pure, so that it can be tested.
-//   { ply, all, to: [x, y], from: [x, y], takes, king: [x, y] | null (in check), heat, seed, last }
-export function pickShot({ ply, to, from, takes, king, heat = 0.5, seed = 0, last = null }) {
+//   { ply, all, to: [x, y], from: [x, y], takes, king: [x, y] | null (in check), force: 0 to 1, how exciting, seed, last }
+export function pickShot({ ply, to, from, takes, king, force = 0.5, seed = 0, last = null }) {
   const lean = (ply + seed) % 2 ? 1 : -1, more = ((ply * 7 + seed * 3) % 5) / 5;   // a little different every time
-  const near = ply < 6 ? 1.1 + ply * 0.045 : 1.34 + 0.24 * heat;
+  const near = Math.min(ply < 6 ? 1.08 + ply * 0.04 : 2, 1.16 + 0.55 * force), sway = 0.45 + 0.8 * force;
   const far = Math.hypot(to[0] - from[0], to[1] - from[1]);
   const shots = {
-    track: () => ({ x: to[0], y: to[1], zoom: near, tilt: lean * (1.5 + 2.5 * more), pitch: 0 }),
+    still: () => ({ x: mix(4, to[0], 0.5), y: mix(4, to[1], 0.5), zoom: 1.08, tilt: lean * 0.8, pitch: 0 }),
+    track: () => ({ x: to[0], y: to[1], zoom: near, tilt: lean * (1.5 + 2.5 * more) * sway, pitch: 0 }),
     close: () => ({ x: to[0], y: to[1], zoom: near + 0.42, tilt: lean * (3 + 4 * more), pitch: 0 }),
     low: () => ({ x: to[0], y: to[1], zoom: near + 0.16, tilt: lean * (2 + 3 * more), pitch: 24 + 8 * more }),
-    along: () => ({ x: mix(from[0], to[0], 0.6), y: mix(from[1], to[1], 0.6), zoom: clamp(8 / (far + 3.6), 1.15, near + 0.1), tilt: -lean * (3 + 3 * more), pitch: 0 }),
+    along: () => ({ x: mix(from[0], to[0], 0.6), y: mix(from[1], to[1], 0.6), zoom: clamp(8 / (far + 3.6), 1.1, near + 0.1), tilt: -lean * (3 + 3 * more) * sway, pitch: 0 }),
     wide: () => ({ x: 4, y: 4, zoom: 1.02, tilt: lean * 2.2, pitch: 16 }),
     duel: () => {
       // As close as keeps them both well inside it
@@ -56,7 +59,7 @@ export function pickShot({ ply, to, from, takes, king, heat = 0.5, seed = 0, las
       return { x: mid[0], y: mid[1], zoom: clamp(3.2 / out, 0.92, 1.9), tilt: lean * (4 + 3 * more), pitch: 0 };
     },
   };
-  const order = king ? ['duel', 'low'] : takes ? ['close', 'low', 'track'] : ply < 4 ? ['track'] : [['track', 'along', 'low'], ['along', 'low', 'close'], ['low', 'track', 'wide'], ['track', 'close', 'along'], ['wide', 'along', 'track']][(ply + seed) % 5];
+  const order = king ? ['duel', 'low'] : force < 0.3 ? [['track', 'still'], ['still', 'along'], ['along', 'track'], ['track', 'wide']][(ply + seed) % 4] : takes ? ['close', 'low', 'track'] : ply < 4 ? ['track'] : [['track', 'along', 'low'], ['along', 'low', 'close'], ['low', 'track', 'wide'], ['track', 'close', 'along'], ['wide', 'along', 'track']][(ply + seed) % 5];
   const name = order.find(n => n !== last) || order[0];
   return { name, ...shots[name]() };
 }
@@ -65,11 +68,11 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
   const cam = stage.querySelector('.aura-cam');
   const make = (cls, tag = 'div', into = stage) => { const e = document.createElement(tag); e.className = cls; e.setAttribute('aria-hidden', 'true'); e.hidden = true; into.append(e); return e; };
   const back = make('film-back', 'canvas'), dust = make('film-dust', 'canvas'), shade = make('film-shade'), card = make('film-title');
-  const mid = make('film-mid', 'canvas', cam), crew = make('cg-wrap film-crew', 'div', cam);
+  const mid = make('film-mid', 'canvas', cam), crew = make('cg-wrap film-crew', 'div', cam), bars = make('film-bars');
   const big = document.createElement('b'), little = document.createElement('span');
   card.append(big, little);
   stage.prepend(back);
-  const parts = [back, dust, shade, card, mid, crew];
+  const parts = [back, dust, shade, card, bars, mid, crew];
   const g = mid.getContext('2d'), b = back.getContext('2d'), d = dust.getContext('2d');
 
   let f = null;   // the film being shown
@@ -96,7 +99,7 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
       t: 0, then: performance.now(), frame: 0, paused: false, frames: 0, busy: 0, lite: false, still: 0,
       now: { x: 4, y: 4, zoom: 1, tilt: 0, pitch: 0, drop: 0 }, speed: { x: 0, y: 0, zoom: 0, tilt: 0, pitch: 0, drop: 0 },
       want: { x: 4, y: 4, zoom: 1.04, tilt: 0, pitch: 0, drop: 0 }, since: 0, next: null, last: null,
-      actor: null, landed: [], bursts: [], glowing: new Map(), hidden: new Set(), night: 0, dusk: 0.3, painted: -1, kick: 0, struck: -1, card: null,
+      actor: null, landed: [], bursts: [], glowing: new Map(), hidden: new Set(), level: 0, bars: 0, dusk: 0.1, painted: -1, kick: 0 , card: null,
       motes: Array.from({ length: 34 }, () => [Math.random(), Math.random(), 0.3 + Math.random() * 0.7, Math.random() * TAU]),
       stars: Array.from({ length: 90 }, () => [Math.random(), Math.random() ** 1.4, 0.4 + Math.random(), Math.random() * TAU]),
     };
@@ -136,26 +139,27 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
     if (!f) return;
     if (f.actor?.landed !== undefined) { f.landed.push(f.actor); f.actor = null; } else drop();   // (one just down has its moment left)
     const from = at(m.from), to = at(m.to), wound = m.size === 'gold' || m.size === 'mate';
-    const next = pickShot({ ply: m.ply, from, to, takes: !!m.takes, king: m.king ? at(m.king) : null, heat: f.beat().heat, seed: f.seed, last: f.last });
+    const next = pickShot({ ply: m.ply, from, to, takes: !!m.takes, king: m.king ? at(m.king) : null, force: Math.max(m.hype, m.drop ? 0.8 : 0, f.level * 0.75), seed: f.seed, last: f.last });
     const flies = m.size !== 'mate';   // the mating piece's flight is aurafx.js's
     const fly = Math.min(FLY, lead * 0.8);
     const double = cls => { const p = document.createElement('piece'); p.className = `${m.color === 'w' ? 'white' : 'black'} ${PIECE[m.piece]} ${cls}`; p.style.opacity = 0; crew.append(p); return p; };
     f.actor = { ...m, a: from, z: to, flies, wound, began: f.t, leaves: f.t + lead - (flies ? fly : 0), lands: f.t + lead, fly, ghosts: f.lite ? [] : [0, 1, 2, 3].map(() => double('ghosted')), el: double('flier') };
     f.next = { at: f.t + lead - fly * 0.9, shot: next };
     // Leaning towards it before it goes: right in, if it's to be a great one
-    if (wound) aim({ x: from[0], y: from[1], zoom: 1.85, tilt: (m.ply % 2 ? 1 : -1) * 5, pitch: 0 });
+    if (wound) aim({ x: from[0], y: from[1], zoom: 2.05, tilt: (m.ply % 2 ? 1 : -1) * 6, pitch: 0 });
     else if (!f.card) aim({ ...f.want, x: mix(f.want.x, from[0], 0.45), y: mix(f.want.y, from[1], 0.45), drop: 0 });
-    if (wound) f.dusk = 1;
   }
   function aim(s) { f.want = { drop: 0, ...s }; f.since = f.t; }
 
   function land(m) {
     if (!f) return;
-    const color = side(m.color), [x, y] = at(m.to), hot = f.beat();
+    const color = side(m.color), [x, y] = at(m.to);
     f.last = f.next?.shot.name || f.last;
     if (f.actor) f.actor.landed = f.t;
-    f.kick = Math.max(f.kick, m.takes || m.king ? 1 : 0.45);
-    if (hot.drop) { f.night = 1; f.kick = 2; burst(0.7, (o, p) => circle(o, x, y, 6 * ease(p), f.mood.orb, (1 - p) * 0.8, 0.2 * (1 - p) + 0.02)); streaks(); }
+    const force = Math.max(m.hype, f.level * 0.5);
+    f.level = Math.max(f.level, m.hype < 0.2 ? 0 : Math.min(1, m.hype + 0.3 * m.drop));
+    f.kick = Math.max(f.kick, 0.15 + force);
+    if (m.drop && m.hype >= 0.3) boom(x, y, m.drop, color);
     // The glow a great move leaves goes where the piece goes, until it's taken
     const glow = m.glow || f.glowing.get(m.from);
     f.glowing.delete(m.from);
@@ -165,23 +169,23 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
     conceal();
     if (m.size === 'mate') return;
     // Its square, lit, with a ring and a spray along the way it was going
-    const way = Math.atan2(y - at(m.from)[1], x - at(m.from)[0]), many = Math.round(8 + 16 * hot.heat), spray = Array.from({ length: many }, () => [way + (Math.random() - 0.5) * 2.4, 1.2 + Math.random() * 4, 0.012 + Math.random() * 0.022]);
+    const way = Math.atan2(y - at(m.from)[1], x - at(m.from)[0]), many = Math.round(26 * force), spray = Array.from({ length: many }, () => [way + (Math.random() - 0.5) * 2.4, 1.2 + Math.random() * 4, 0.012 + Math.random() * 0.022]);
     burst(0.65, (o, p, age) => {
       const light = o.createRadialGradient(x, y, 0.1, x, y, 1.5);
-      light.addColorStop(0, `rgba(${color},${0.5 * (1 - p)})`); light.addColorStop(1, `rgba(${color},0)`);
+      light.addColorStop(0, `rgba(${color},${(0.22 + 0.4 * force) * (1 - p)})`); light.addColorStop(1, `rgba(${color},0)`);
       o.fillStyle = light; o.fillRect(x - 1.5, y - 1.5, 3, 3);
-      circle(o, x, y, 0.45 + 0.95 * ease(p), color, (1 - p) * 0.9, 0.06 * (1 - p) + 0.008);
+      circle(o, x, y, 0.45 + (0.35 + force) * ease(p), color, (1 - p) * (0.35 + 0.6 * force), 0.06 * (1 - p) + 0.008);
       o.fillStyle = `rgba(${color},${1 - p})`;
       const run = (1 - Math.exp(-5 * age)) / 5;
       for (const [a, v, r] of spray) { o.beginPath(); o.arc(x + Math.cos(a) * (0.4 + v * run), y + Math.sin(a) * (0.4 + v * run), r, 0, TAU); o.fill(); }
     });
-    if (m.takes) shatter(at(m.takes), m.color === 'w' ? '#1d1a18' : '#f4efe6', color);
+    if (m.takes) shatter(at(m.takes), m.color === 'w' ? '#1d1a18' : '#f4efe6', color, force);
     if (m.king) for (const sq of m.check || []) threat(at(sq), at(m.king), sq);
   }
 
   // A taken piece, in bits
-  function shatter([x, y], fill, edge) {
-    const bits = Array.from({ length: 18 }, () => { const a = Math.random() * TAU, v = 1.5 + Math.random() * 5; return { x: x + (Math.random() - 0.5) * 0.5, y: y + (Math.random() - 0.5) * 0.6, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1.2, spin: (Math.random() - 0.5) * 18, r: Array.from({ length: 4 }, () => 0.05 + Math.random() * 0.11) }; });
+  function shatter([x, y], fill, edge, force) {
+    const bits = Array.from({ length: Math.round(9 + 20 * force) }, () => { const a = Math.random() * TAU, v = (1.5 + Math.random() * 5) * (0.6 + 0.7 * force); return { x: x + (Math.random() - 0.5) * 0.5, y: y + (Math.random() - 0.5) * 0.6, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1.2, spin: (Math.random() - 0.5) * 18, r: Array.from({ length: 4 }, () => 0.05 + Math.random() * 0.11) }; });
     burst(0.9, (o, p, age) => {
       const run = (1 - Math.exp(-3 * age)) / 3;
       o.globalCompositeOperation = 'source-over';
@@ -214,8 +218,24 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
       if (q >= 1) { const beat = 0.5 + 0.25 * Math.sin(age * 12); o.fillStyle = `rgba(255,30,40,${beat * fade})`; o.fillRect(kx - 0.5, ky - 0.5, 1, 1); circle(o, kx, ky, 0.5 + 1.2 * ease((age - 0.28) / 0.6), '255,90,80', fade * clamp(1 - (age - 0.28) / 0.6), 0.05); }
     });
   }
+  // The song's drop, on a move that deserves it: a wave runs out through the squares, twice, rings after it
+  function boom(x, y, hard, color) {
+    f.kick = 2.5 + 2 * hard;
+    streaks();
+    burst(1.5, (o, p, age) => {
+      for (const [late, bright] of [[0, 0.75], [0.3, 0.4]]) for (let c = 0; c < 8; c++) for (let r = 0; r < 8; r++) {
+        const off = Math.hypot(c + 0.5 - x, r + 0.5 - y) - (age - late) * 8.5;
+        if (age < late || off > 1.2 || off < -2.4) continue;
+        const a = (off > 0 ? 1 - off / 1.2 : 1 + off / 2.4) * bright * hard * (1 - p);
+        o.fillStyle = `rgba(${(c + r) % 2 ? f.mood.orb : color},${a})`;
+        o.fillRect(c + 0.03, r + 0.03, 0.94, 0.94);
+      }
+      for (const [late, reach, wide] of [[0, 8, 0.28], [0.12, 6, 0.14], [0.3, 7, 0.1]]) { const q = clamp((age - late) / 0.8); if (q) circle(o, x, y, reach * ease(q), f.mood.orb, (1 - q) * 0.9, wide * (1 - q) + 0.02); }
+    });
+  }
+
   // On a drop: lines of light from the middle outwards, over the picture
-  function streaks() { f.lines = { at: f.t, all: Array.from({ length: 46 }, () => [Math.random() * TAU, 0.25 + Math.random() * 0.3, 0.4 + Math.random() * 0.9]) }; }
+  function streaks() { f.lines = { at: f.t, all: Array.from({ length: 80 }, () => [Math.random() * TAU, 0.25 + Math.random() * 0.3, 0.4 + Math.random() * 0.9]) }; }
 
   const burst = (life, draw) => { if (!f.lite) f.bursts.push({ at: f.t, life, draw }); };
   function circle(o, x, y, r, rgb, a, w) { if (a <= 0 || r <= 0) return; o.strokeStyle = `rgba(${rgb},${a})`; o.lineWidth = w; o.beginPath(); o.arc(x, y, r, 0, TAU); o.stroke(); }
@@ -228,7 +248,6 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
     f.now = { ...f.want };
     for (const k in f.speed) f.speed[k] = 0;
     f.next = null;
-    f.night = m.size === 'blue' ? f.night : 1;
     if (f.card) f.card.end = Math.min(f.card.end, f.t + 0.15);
     return { start, ...rest };
   }
@@ -284,7 +303,7 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
     f.busy += dt;
     if (f.frames === 45) { if (!f.lite && f.busy / 45 > 1 / 26) { f.lite = true; mid.hidden = back.hidden = dust.hidden = true; f.bursts.length = 0; } f.frames = f.busy = 0; }
     const hot = f.beat();
-    if (hot.drop && hot.n !== f.struck) { f.struck = hot.n; f.night = 1; f.kick = Math.max(f.kick, 1.4); }
+    f.level *= Math.exp(-dt / 2.6);
     if (f.next && f.t >= f.next.at) { if (!f.card) aim(f.next.shot); f.last = f.next.shot.name; f.next = null; }
     if (f.card && f.t > f.card.end) f.card = null;
     look(dt, hot);
@@ -300,27 +319,30 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
 
   // The camera: each part of it eased towards where it's wanted, from whatever it was doing
   function look(dt, hot) {
-    const quick = { x: 8.5, y: 8.5, zoom: 7, tilt: 5.5, pitch: 5, drop: 6 };
+    const quick = { x: 8.5, y: 8.5, zoom: 7, tilt: 5.5, pitch: 5, drop: 6 }, up = f.level, haste = 0.68 + 0.45 * Math.max(up, f.actor?.hype || 0);   // unhurried in the quiet
     for (const k in quick) {
-      const w = quick[k], off = f.now[k] - f.want[k], y = f.speed[k] + w * off, e = Math.exp(-w * dt);
+      const w = quick[k] * haste, off = f.now[k] - f.want[k], y = f.speed[k] + w * off, e = Math.exp(-w * dt);
       f.now[k] = f.want[k] + (off + y * dt) * e;
       f.speed[k] = (f.speed[k] - w * y * dt) * e;
     }
     f.kick *= Math.exp(-6 * dt);
-    const held = Math.min(3, f.t - f.since), beat = Math.exp(-5 * hot.phase) * (0.004 + 0.014 * hot.heat);   // still creeping in, held by a hand, bumped by the beat
-    cam.style.transform = shot({ ...f.now, x: f.now.x + Math.sin(f.t * 0.9) * 0.06, y: f.now.y + Math.sin(f.t * 0.7 + 2) * 0.06, tilt: f.now.tilt + Math.sin(f.t * 0.8 + 1) * 0.5,
-      zoom: f.now.zoom * (1 + held * 0.014 + beat + f.kick * 0.022) });
+    const held = Math.min(3, f.t - f.since), beat = Math.exp(-5 * hot.phase) * (0.002 + 0.006 * hot.heat + 0.022 * up), shake = f.kick > 1 ? (f.kick - 1) * 0.05 : 0;   // still creeping in, held by a hand, bumped by the beat
+    cam.style.transform = shot({ ...f.now, x: f.now.x + Math.sin(f.t * 0.9) * 0.06 + (Math.random() - 0.5) * shake, y: f.now.y + Math.sin(f.t * 0.7 + 2) * 0.06 + (Math.random() - 0.5) * shake, tilt: f.now.tilt + Math.sin(f.t * 0.8 + 1) * 0.5,
+      zoom: f.now.zoom * (1 + held * (f.actor?.wound ? 0.05 : 0.008) + beat + f.kick * 0.026) });
   }
 
   // Day to night, as the song wakes: the squares themselves, so the pieces stay bright
   function paint(dt, hot) {
-    const want = Math.max(f.night ? 0.85 : 0, 0.25 + 0.5 * hot.heat);
-    f.dusk = mix(f.dusk, want, 1 - Math.exp(-1.6 * dt));
+    const wound = f.actor?.wound && f.actor.landed === undefined, want = wound ? 1 : Math.max(Math.min(1, f.level * 1.3), 0.08 + 0.24 * hot.heat);
+    f.dusk = mix(f.dusk, want, 1 - Math.exp(-(want > f.dusk ? 4 : 0.9) * dt));
+    // The picture narrows as a great one gathers, and opens again after
+    f.bars = mix(f.bars, wound ? 1 : 0, 1 - Math.exp(-(wound ? 4 : 2.2) * dt));
+    bars.style.setProperty('--shut', f.bars.toFixed(3));
     const step = Math.round(f.dusk * 40);
     if (step === f.painted) return;
     f.painted = step;
     for (const k of ['light', 'dark']) stage.style.setProperty(`--${k}-sq`, `rgb(${f.day[k].map((v, i) => Math.round(mix(v, f.mood[k][i], step / 40))).join()})`);
-    shade.style.opacity = (0.25 + 0.6 * f.dusk).toFixed(2);
+    shade.style.opacity = (0.1 + 0.85 * f.dusk).toFixed(2);
   }
 
   // The board's own pieces: hidden while their doubles fly, glowing if they've earned it
@@ -344,7 +366,7 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
     const wind = m.wound ? clamp((f.t - m.began) / Math.max(0.1, m.leaves - m.began)) : 0, shiver = p ? 0 : wind * wind * 5;
     const turn = m.wound && 'qr'.includes(m.piece) ? 360 * ease(wind) * (m.lands - m.began > 0.8 ? 2 : 1) : 0;
     const going = m.takes ? p ** 2.2 : p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) ** 2;   // onto a piece, it comes down hard
-    const high = m.piece === 'n' ? 0.55 : 0.28, squash = m.landed !== undefined ? 0.14 * Math.exp(-14 * (f.t - m.landed)) : 0;
+    const force = Math.max(m.hype, f.level * 0.5), high = (m.piece === 'n' ? 0.32 : 0.14) + 0.3 * force, squash = m.landed !== undefined ? 0.14 * Math.exp(-14 * (f.t - m.landed)) : 0;
     const put = (el, q, size, extra = '') => { el.style.transform = `translate(${(mix(ax, zx, q) - 0.5) * 100}%, ${(mix(ay, zy, q) - 0.5) * 100}%) ${extra}scale(${size.toFixed(3)})`; };
     const lift = 1 + 0.3 * ease(wind) * (1 - p) + high * Math.sin(Math.PI * p) + squash;
     put(m.el, going, lift, `${shiver ? `translate(${((Math.random() - 0.5) * shiver).toFixed(1)}%, ${((Math.random() - 0.5) * shiver).toFixed(1)}%) ` : ''}${turn % 360 ? `perspective(300px) rotateY(${turn.toFixed(1)}deg) ` : ''}`);
@@ -353,7 +375,7 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
     m.ghosts.forEach((el, i) => {
       const q = clamp((f.t - (i + 1) * 0.035 - m.leaves) / m.fly), old = m.landed === undefined ? 1 : clamp(1 - (f.t - m.landed) / 0.16);
       put(el, m.takes ? q ** 2.2 : q < 0.5 ? 2 * q * q : 1 - 2 * (1 - q) ** 2, lift * 0.97);
-      el.style.opacity = p > 0 ? (0.34 * (1 - i / 4) * old).toFixed(3) : 0;
+      el.style.opacity = p > 0 ? ((0.12 + 0.35 * force) * (1 - i / 4) * old).toFixed(3) : 0;
     });
   }
 
@@ -370,7 +392,7 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
       if (m.flies && p > 0) {
         const q = m.takes ? p ** 2.2 : p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) ** 2, hx = mix(ax, zx, q), hy = mix(ay, zy, q), tail = clamp(q - 0.75 - (1 - old), 0, 1), tx = mix(ax, hx, 1 - old + tail * 0.4), ty = mix(ay, hy, 1 - old + tail * 0.4);
         const beam = g.createLinearGradient(tx, ty, hx + 0.001, hy);
-        beam.addColorStop(0, `rgba(${color},0)`); beam.addColorStop(1, `rgba(${color},${0.75 * old})`);
+        beam.addColorStop(0, `rgba(${color},0)`); beam.addColorStop(1, `rgba(${color},${(0.2 + 0.7 * Math.max(m.hype, f.level * 0.5)) * old})`);
         g.strokeStyle = beam; g.lineCap = 'round';
         for (const w of [0.7, 0.36, 0.1]) { g.lineWidth = w * old; g.beginPath(); g.moveTo(tx, ty); g.lineTo(hx, hy); g.stroke(); }
       }
@@ -405,7 +427,7 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
 
   // Behind the board: a sky, its light turning and beating with the song, moving against the camera
   function sky(hot) {
-    const n = 480, { mood } = f, slide = (4 - f.now.x) * 5, rise = (4 - f.now.y) * 5 + f.now.drop, pulse = Math.exp(-4 * hot.phase) * (0.12 + 0.3 * hot.heat);
+    const n = 480, { mood } = f, slide = (4 - f.now.x) * 5, rise = (4 - f.now.y) * 5 + f.now.drop, pulse = Math.exp(-4 * hot.phase) * (0.05 + 0.1 * hot.heat + 0.45 * f.level);
     const air = b.createLinearGradient(0, 0, 0, n);
     air.addColorStop(0, mood.sky[0]); air.addColorStop(1, mood.sky[1]);
     b.globalCompositeOperation = 'source-over';
@@ -431,9 +453,9 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
     d.clearRect(0, 0, n, n);
     d.globalCompositeOperation = 'lighter';
     for (const mote of f.motes) {
-      mote[1] = (mote[1] - dt * (0.03 + 0.13 * hot.heat) * mote[2] + 1) % 1;
-      const x = ((mote[0] + Math.sin(f.t * 0.6 + mote[3]) * 0.03 + (4 - f.now.x) * 0.03 * mote[2] + 2) % 1) * n, r = mote[2] * n * 0.0045;
-      d.fillStyle = `rgba(${mote[3] > 3 ? f.mood.w : f.mood.b},${(0.25 + 0.5 * hot.heat) * mote[2]})`;
+      mote[1] = (mote[1] - dt * (0.02 + 0.04 * hot.heat + 0.4 * f.level) * mote[2] + 1) % 1;
+      const x = ((mote[0] + Math.sin(f.t * 0.6 + mote[3]) * 0.03 + (4 - f.now.x) * 0.03 * mote[2] + 2) % 1) * n, r = mote[2] * n * (0.0035 + 0.0035 * f.level);
+      d.fillStyle = `rgba(${mote[3] > 3 ? f.mood.w : f.mood.b},${(0.12 + 0.2 * hot.heat + 0.65 * f.level) * mote[2]})`;
       d.beginPath(); d.arc(x, mote[1] * n, r, 0, TAU); d.fill();
     }
     const age = f.lines ? f.t - f.lines.at : 9;

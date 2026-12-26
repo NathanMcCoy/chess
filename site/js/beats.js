@@ -3,7 +3,8 @@
 // be tested on its own (tests/beats.test.mjs).
 //
 //   listen(samples, rate) -> { beat: seconds, times: [when each beat is], energy: [0 to 1, each beat],
-//                              bar: which of every four beats a bar starts on, drops: [beats], loop: [from, to] }
+//                              bar: which of every four beats a bar starts on, drops: [beats],
+//                              power: [0 to 1, how hard each drop hits], loop: [from, to] }
 //   paceFor(song)         -> the rules of play for it: see below
 //
 // The pacing is the video's this is all after (measured Dec 2026: a beat of 0.683 s): at first a move after one
@@ -98,8 +99,26 @@ export function listen(samples, rate) {
   if (drops.length && to - drops[0] > 24) back = Math.max(bar, drops[0] - 8);
   else while (back < to - 32 && energy[back] < 0.6) back += 4;
   if (to - back < 8) [back, to] = [0, times.length - 1];
-  return { beat, times, energy, bar, drops: drops.sort((x, y) => x - y), loop: [back, to] };
+  drops.sort((x, y) => x - y);
+  // How hard each hits: how much more there is in the two bars after it than in the two before
+  const full = i => mean(bass.slice(Math.max(0, i), i + 8)) + mean(level.slice(Math.max(0, i), i + 8));
+  const power = drops.map(i => clamp(0.35 + ((full(i) - full(i - 8)) / (fullest + top)) * 1.3, 0.35, 1));
+  return { beat, times, energy, bar, drops, power, loop: [back, to] };
 }
+
+export function monoOf(buffer) {
+  const mono = Float32Array.from(buffer.getChannelData(0));
+  if (buffer.numberOfChannels > 1) { const right = buffer.getChannelData(1); for (let i = 0; i < mono.length; i++) mono[i] = (mono[i] + right[i]) / 2; }
+  return mono;
+}
+
+// How the songs suit a game, best first: [{ song, score, fits }] (songs: [{ chart }], moves as for plan())
+export const suited = (songs, moves) => songs.filter(s => s.chart).map(song => { const { score, fits } = paceFor(fromChart(song.chart)).plan(moves); return { song, score, fits }; }).sort((a, b) => b.score - a.score);
+
+// A song's analysis small enough to send with the list of songs, so that one can be chosen for a game before any is
+// fetched (songs' charts.json, made by tools/chart-songs.mjs); and back again, near enough to plan with
+export const toChart = s => ({ beat: +s.beat.toFixed(4), first: +s.times[0].toFixed(3), energy: s.energy.map(v => Math.round(v * 9)).join(''), bar: s.bar, drops: s.drops, power: s.power.map(v => +v.toFixed(2)), loop: s.loop });
+export const fromChart = c => ({ ...c, times: Array.from(c.energy, (_, i) => c.first + i * c.beat), energy: Array.from(c.energy, v => Number(v) / 9) });
 
 // What each size of move does: beats until the next one may come, and on which its blow lands
 export const SIZES = { none: { beats: 1 }, small: { beats: 1 }, blue: { beats: 2, blow: 0 }, gold: { beats: 4, blow: 1 }, mate: { beats: 7, blow: 4 } };
@@ -109,46 +128,64 @@ const CALM = 1.02, LIVELY = 0.69;
 
 export function paceFor(song) {
   const { beat: long, times, energy, bar, drops, loop: [back, to] } = song, round = to - back;
-  // Beats to each plain move: 1, or 1 and 2 by turns, or 2, whichever comes nearest that pace for this song
-  const gait = pace => [[1, 1], [1, 2], [2, 2]].reduce((a, b) => { const off = g => Math.abs(Math.log(((g[0] + g[1]) / 2) * long / pace)); return off(b) < off(a) ? b : a; });
-  const calm = gait(CALM), quick = gait(LIVELY);
   // Beats count on for ever: past the loop's end they go round it
   const real = i => (i < to ? i : back + ((i - back) % round));
   const at = i => (i < to ? times[i] : times[real(i)] + Math.floor((i - back) / round) * (times[to] - times[back]));
   const heat = i => energy[real(i)] ?? 0;
   const isDrop = i => drops.includes(real(i)), isBar = i => (((real(i) - bar) % 4) + 4) % 4 === 0;
-  const lively = i => heat(i) >= 0.6;
 
-  // Which beat a move lands on, being free to from `beat`. A great one waits a little, if need be, so that its
-  // blow falls on a drop, or the start of a bar
-  function land(beat, size) {
-    const { blow } = SIZES[size];
-    if (size !== 'gold' && size !== 'mate') return beat;
-    for (let wait = 0; wait <= (size === 'mate' ? 6 : 4); wait++) if (isDrop(beat + wait + blow)) return beat + wait;
-    for (let wait = 0; wait <= 3; wait++) if (isBar(beat + wait + blow)) return beat + wait;
-    return beat;
-  }
-  // And when the next may follow. n: which move of the game this is, of `all`
-  function next(beat, size, n, all) {
-    if (SIZES[size].beats > 1) return beat + SIZES[size].beats;
-    const opening = n < Math.min(12, all / 4);
-    return beat + (opening || !lively(beat) ? calm : quick)[n % 2];
-  }
-  // Where in the song to begin, so that the great moments get its best ones
-  function begin(sizes) {
-    let top = [-Infinity, 0];
-    for (let from = 0; from <= Math.max(0, to - 8); from += from ? 4 : bar || 4) {
-      let beat = from + LEAD, score = from ? 0 : 1.5;
-      sizes.forEach((size, n) => {
-        const on = land(beat, size), blow = on + (SIZES[size].blow ?? 0);
-        const worth = { gold: 1, mate: 2.5, blue: 0.15 }[size] || 0;
-        score += worth * (heat(blow) + (isDrop(blow) ? 2 : 0)) - (on - beat) * 0.08;
-        beat = next(on, size, n, sizes.length);
-      });
-      score -= Math.floor(Math.max(0, beat - back) / round) * 0.8;   // going round again
-      if (score > top[0] + 1e-9) top = [score, from];
+  const power = song.power || drops.map(() => 1), hit = i => power[drops.indexOf(real(i))] || 0;
+
+  // The whole game fitted to the song: which beat each move lands on, chosen all together, so that the drops go to
+  // the moves that deserve them and the quiet goes to the rest. moves: [{ size, hype: 0 to 1 }]; start: the first beat
+  // free, when it's already playing (else it says where to begin). ->
+  // { from, on: [beats], score, fits: whether every drop heard is on a good move, and the best move is on one }
+  // Every way of spacing the moves is weighed, from the last back to the first: a gap costs more the further it is
+  // from a good pace, an unanswered drop costs, and a drop on a great move is worth most of all.
+  function plan(moves, start = null) {
+    const last = moves.length, first = start ?? 0, most = (start ?? to) + LEAD + last * 3 + 24, wide = most - first + 1;
+    const best = Array.from({ length: last + 1 }, () => new Float64Array(wide).fill(-1e9)), step = Array.from({ length: last }, () => new Uint8Array(wide));
+    const passed = new Float64Array(wide + 1), heats = Array.from({ length: wide }, (_, i) => heat(first + i)), hits = Array.from({ length: wide }, (_, i) => hit(first + i));   // passed: the drops so far
+    for (let i = 0; i < wide; i++) passed[i + 1] = passed[i] + hits[i];
+    const cost = (seconds, pace) => 0.55 * Math.log(seconds / pace) ** 2;
+    for (let n = last - 1; n >= 0; n--) {
+      const early = start === null && n < Math.min(10, last / 5);   // the opening takes its time, whatever the song
+      const { size, hype } = moves[n], { beats, blow = 0 } = SIZES[size], next = moves[n + 1];
+      for (let i = wide - 1; i >= 0; i--) {
+        const at = i + blow;
+        if (at >= wide) continue;
+        const power = hits[at], bar = isBar(first + at);
+        // What landing here is worth
+        let worth = power * (hype * 4.5 - 1.2) + hype * hype * (heats[at] * 1.1 + (bar ? 0.6 : 0)) - (1 - hype) * heats[i] * 0.05;
+        if (size === 'gold' || size === 'mate') worth -= bar || power ? 0 : 0.5;
+        if (!next) { best[n][i] = worth; continue; }
+        // And the wait for the next: longer before a great one, which is wound up meanwhile
+        const pace = (heats[i] >= 0.6 && !early ? LIVELY : CALM) * (next.hype < 0.2 && heats[i] < 0.6 ? 1.12 : 1), big = next.hype >= 0.55, rest = beats > 1 ? beats : 0;
+        let top = -1e9, choice = rest || 1;
+        for (let gap = rest || 1; gap <= (rest || 1) + (big ? 5 : 2) && i + gap < wide; gap++) {
+          const seconds = (gap - rest) * long, slow = rest ? cost(seconds + pace, pace) : big && seconds > pace ? 0.35 * cost(seconds, pace) : cost(seconds, pace);
+          if (seconds > (big ? 3.2 : 2.1)) break;
+          const missed = passed[i + gap] - passed[i + 1] - (blow > 0 && gap > blow ? power : 0);   // drops with nothing on them
+          const v = best[n + 1][i + gap] - slow - Math.max(0, missed) * 1.6;
+          if (v > top) { top = v; choice = gap; }
+        }
+        best[n][i] = worth + top;
+        step[n][i] = choice;
+      }
     }
-    return top[1];
+    let from = first, i = 0, score = -Infinity;
+    if (start !== null) { for (let k = 0; k <= 2; k++) if (best[0]?.[k] - k * 0.1 > score) { score = best[0][k] - k * 0.1; i = k; } } else {
+      for (let f = 0; f <= Math.max(0, to - 8); f += f ? 4 : bar || 4) {
+        const v = best[0]?.[f + LEAD] + (f ? 0 : 0.4) - (passed[f + LEAD] - passed[f]) * 1.6;
+        if (v > score) { score = v; from = f; i = f + LEAD; }
+      }
+    }
+    const on = [];
+    for (let n = 0; n < last; n++) { on.push(first + i); i += step[n][i]; }
+    const blows = on.map((b, n) => b + (SIZES[moves[n].size].blow ?? 0)), top = moves.reduce((a, m, n) => (m.hype > moves[a].hype ? n : a), 0);
+    let fits = last > 0 && isDrop(blows[top]);
+    for (let b = from + 1; fits && b <= blows[last - 1]; b++) if (isDrop(b)) fits = moves[blows.indexOf(b)]?.hype >= 0.3;
+    return { from, on, score, fits };
   }
-  return { at, heat, isDrop, isBar, land, next, begin };
+  return { at, heat, isDrop, isBar, hit, plan };
 }

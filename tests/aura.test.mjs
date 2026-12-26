@@ -1,7 +1,7 @@
 // Aura effects: which moves get an animation (site/js/aura.js). Scores are given by hand, for the side to move.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ending, judge, readBook, small, SHOWN, readOpenings, checkers } from '../site/js/aura.js';
+import { ending, judge, readBook, small, SHOWN, readOpenings, checkers, hype, peaks } from '../site/js/aura.js';
 import { pickShot } from '../site/js/boards/aurafilm.js';
 import { readFileSync } from 'node:fs';
 import { ENDINGS, LOOKS, lookOf, sign } from '../site/js/boards/aurasigns.js';
@@ -142,6 +142,13 @@ test('an opening is named by its position, however it was reached', () => {
   assert.equal(after(['a2a3', 'h7h5', 'h2h4', 'a7a6']), null);
 });
 
+test('how exciting a move is: mate most, then the great ones; a quiet game’s best still stands out', () => {
+  const [mate, brilliant, check, capture, quiet] = [{ what: { kind: 'mate' } }, { what: { kind: 'brilliant' } }, { check: true }, { takes: 'n' }, {}].map(hype);
+  assert.ok(mate === 1 && mate > brilliant && brilliant > check && check > capture && capture > quiet);
+  const dull = peaks([0.04, 0.04, 0.3, 0.1, 0.04]);
+  assert.ok(dull[2] >= 0.55 && dull[0] === 0.04);
+});
+
 test('which pieces give check', () => {
   assert.deepEqual(checkers('4k3/8/8/8/8/8/8/4R1K1 b - - 0 1'), ['e1']);
   assert.deepEqual(checkers('4k3/8/8/4p3/8/8/8/4R1K1 b - - 0 1'), []);
@@ -156,12 +163,15 @@ test('the replay’s camera: a new shot every time, with what matters in the pic
   const seen = new Set();
   for (let ply = 5; ply < 80; ply++) {
     const to = [(ply * 3) % 8 + 0.5, (ply * 5) % 8 + 0.5], from = [(ply * 7) % 8 + 0.5, 4.5], king = ply % 6 ? null : [0.5, 7.5];
-    const shot = pickShot({ ply, to, from, takes: ply % 4 === 0, king, heat: (ply % 10) / 10, seed: 3, last });
+    const shot = pickShot({ ply, to, from, takes: ply % 4 === 0, king, force: (ply % 10) / 10, seed: 3, last });
     assert.notEqual(shot.name, last);
     assert.ok(shot.zoom >= 0.9 && shot.zoom <= 2.1 && Math.abs(shot.tilt) <= 9, JSON.stringify(shot));
     // Where the piece lands (and the king it checks), on the screen (0 to 8): never out of it
     for (const spot of king ? [to, king] : [to]) for (const i of [0, 1]) { const at = 4 + (spot[i] - 4) * shot.zoom + (4 - [shot.x, shot.y][i]) * 0.8 * shot.zoom; assert.ok(at > 0.2 && at < 7.8, `${shot.name} ${at}`); }
     seen.add(last = shot.name);
   }
-  assert.equal(seen.size, 6);
+  assert.equal(seen.size, 7);
+  // Quiet moves are filmed from further back, and straighter, than exciting ones
+  const film = force => Array.from({ length: 40 }, (_, i) => pickShot({ ply: 10 + i, to: [5.5, 3.5], from: [4.5, 5.5], takes: false, king: null, force })), mean = (list, k) => list.reduce((a, s) => a + Math.abs(s[k]), 0) / list.length;
+  assert.ok(mean(film(0.05), 'zoom') < mean(film(0.9), 'zoom') - 0.2 && mean(film(0.05), 'tilt') < mean(film(0.9), 'tilt') * 0.6);
 });

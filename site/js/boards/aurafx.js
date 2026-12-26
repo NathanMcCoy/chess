@@ -13,7 +13,7 @@
 //   <div class="aura-stage"> (clips)  >  <div class="aura-cam"> (the camera)  >  the board
 //
 // play(what, { orientation, camera, rate, rest }) shows one (rate: how fast, to land on a song's beat; rest: where the
-// replay's own camera is, and where it wants it after, see aurafilm.js), and resolves when it's over; stop() ends it at
+// replay's own camera is, and where it wants it after, see aurafilm.js; power: how much of it, 1 as usual), and resolves when it's over; stop() ends it at
 // once, pause(on) holds it.
 // The board underneath is never changed, so a move can arrive meanwhile. While the camera has moved,
 // squares aren't where they look: a press on the board then just ends the animation.
@@ -111,7 +111,7 @@ export function auraFx(stage) {
     stage.addEventListener(type, e => { if (swallow) { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); } }, { capture: true, passive: false });
   }
 
-  function play(what, { orientation = 'w', camera = true, rate = 1, rest = null } = {}) {
+  function play(what, { orientation = 'w', camera = true, rate = 1, rest = null, power = 1 } = {}) {
     stop();
     const size = cam.clientWidth;
     if (!size || document.hidden) return Promise.resolve();
@@ -156,7 +156,8 @@ export function auraFx(stage) {
     const run = (el, frames) => moves.push(el.animate(frames, { duration: ms / rate, fill: 'both' }));
     const outAt = 1 - (small ? 280 : 380) / ms;
     const [fromCol, fromRow] = at(what.from);
-    run(layer, [{ opacity: 0 }, { opacity: 1, offset: t(0.1) }, { opacity: 1, offset: outAt }, { opacity: 0 }]);
+    const shown = small ? Math.min(1, power) : 1;
+    run(layer, [{ opacity: 0 }, { opacity: shown, offset: t(0.1) }, { opacity: shown, offset: outAt }, { opacity: 0 }]);
     // The dark falls as gold ignites; on a mate as the piece comes down
     const dark = calm ? 0.1 : gold ? IGNITE + 0.25 : mate ? LAND : 0.15;
     if (!small) run(tint, [{ opacity: 0 }, { opacity: calm ? 0 : 0.25, offset: t(dark * 0.5) }, { opacity: 1, offset: t(dark) }, { opacity: 1, offset: outAt }, { opacity: 0 }]);
@@ -245,11 +246,12 @@ export function auraFx(stage) {
     // The fire, sparks and rings, in squares (0 to 8 across)
     // The page: dark around the board, shaking at each blow, sparks thrown across it
     const blows = mate ? [[LAND, 260], [SHATTER, 560]] : gold ? [[0.08, 120], [IGNITE + 0.3, 460], [IGNITE + 1, 260]] : [[0.08, 170]];
+    for (const b of blows) b[1] = Math.round(b[1] * power);
     const loud = camera && !calm;
     if (loud) {
       page.hidden = false;
       sky.width = innerWidth; sky.height = innerHeight;
-      const dim = what.style === 'blue' ? 0.45 : 0.82, glow = (spread, a) => `0 0 0 200vmax rgba(4,3,6,${a}), 0 0 ${spread}px ${spread / 4}px rgba(${look.hot},${a})`;
+      const dim = what.style === 'blue' ? Math.min(0.75, 0.45 * power) : 0.82, glow = (spread, a) => `0 0 0 200vmax rgba(4,3,6,${a}), 0 0 ${spread}px ${spread / 4}px rgba(${look.hot},${a})`;
       run(stage, [{ boxShadow: glow(0, 0) }, { boxShadow: glow(90, dim), offset: t(dark) }, { boxShadow: glow(150, dim), offset: t(dark + 0.7) }, { boxShadow: glow(90, dim), offset: outAt }, { boxShadow: glow(0, 0) }]);
       const shake = [{ transform: 'none' }];
       for (const [when, many] of blows) {
@@ -267,7 +269,7 @@ export function auraFx(stage) {
       earned.style.textShadow = look.edge ? `0 0 0.15em rgb(${look.hot}), 0 0 0.5em rgb(${look.hot}), 0 0.06em 0 ${look.edge}` : '';
       const aside = what.style !== 'mate' && (marked.length || look.camera === 'wide' || look.camera === 'roll') ? 0.13 : 0;   // clear of what the move is about
       earned.style.left = `${box.left + box.width / 2}px`;
-      const font = Math.min(box.width / 8.6, 76), high = font * 1.1;   // high: half its height, tilt and all
+      const font = Math.min(box.width / 8.6, 76) * Math.min(1.16, 0.8 + 0.2 * power), high = font * 1.1;   // high: half its height, tilt and all
       earned.style.top = `${clamp(box.top + box.height * (row > 4 !== (what.style === 'mate') ? 0.17 - aside : 0.83 + aside), high, Math.max(high, innerHeight - high))}px`;
       earned.style.fontSize = `${font}px`;
       const put = 'translate(-50%,-50%) rotate(-5deg) ';
