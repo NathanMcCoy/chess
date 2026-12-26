@@ -315,7 +315,8 @@ async function flow(page, who, { touch, mouse, freshPage }) {
         look();
       }, { once: true, capture: true });
     });
-    await page.mouse.click(board.x + 5, board.y + 5, { delay: 80 });
+    const corner = await page.locator('#board cg-board').boundingBox();   // (measured now: the page may have been scrolled a little before)
+    await page.mouse.click(corner.x + 5, corner.y + 5, { delay: 80 });
     const cleared = await page.waitForFunction(() => cleared !== null, null, { timeout: 2000 }).then(() => page.evaluate(() => cleared), () => null);
     check(who, cleared !== null && await page.locator('#board svg.cg-shapes line, #board svg.cg-shapes circle').count() === 0, 'a click clears them', `after ${cleared} ms; ${await page.evaluate(() => `${pressedOn}; ${document.querySelector('#status')?.textContent}`)}`);
   }
