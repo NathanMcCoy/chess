@@ -1465,21 +1465,24 @@ async function auraFlow(page, who, { touch }) {
   check(who, (await page.locator('.aura-earned').getAttribute('data-name')).length > 0 && (await page.locator('#aura-stage').getAttribute('data-end')).length > 0, 'the checkmate has its ending, named');
   // The count is full for its last second only, and a screenshot holds the page up: so that comes after
   await page.evaluate(() => {
-    globalThis.drawn = { counts: [], gap: 0 };
+    globalThis.drawn = { counts: [], gap: 0, over: 0 };
     let last = performance.now();
     const look = () => {
       const now = performance.now(), e = document.querySelector('.aura-earned');
       drawn.gap = Math.max(drawn.gap, Math.round(now - last));
       last = now;
+      drawn.over = Math.max(drawn.over, document.documentElement.scrollWidth - innerWidth);   // (all through: it shakes)
       if (e.checkVisibility() && drawn.counts.at(-1) !== e.textContent) drawn.counts.push(e.textContent);
       requestAnimationFrame(look);
     };
     look();
   });
   const counted = await page.waitForFunction(() => drawn.counts.at(-1) === '+80,000 AURA', null, { timeout: 5000 }).then(() => true, () => false);
-  const extra = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), before = await page.evaluate(() => { const was = { ...drawn }; drawn.gap = 0; return was; });
+  const before = await page.evaluate(() => { const was = { ...drawn }; drawn.gap = 0; return was; });
   await screenshot(page, `${SHOTS}${who}-mate.png`);
   const held = await page.evaluate(() => drawn.gap);
+  await page.waitForTimeout(500);
+  const extra = await page.evaluate(() => drawn.over);
   check(who, counted && extra <= 0, 'the aura earned is counted up over the page, which gets no wider', `${before.counts.join(' ')}; longest wait for a frame ${before.gap} ms, ${held} ms with the screenshot; ${extra}px over`);
   await page.locator('#gameover:not([hidden])').waitFor();
   check(who, (await moving()) === 'none' && await page.locator('.aura-layer').isHidden(), 'then the board is back as it was, with the result', await moving());

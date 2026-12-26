@@ -648,3 +648,6 @@ body[data-view="home"] .top .menu { visibility: hidden; }
 /* The aura replay's song, and who made it */
 .aura-song { margin: 4px 0 0; font-size: 0.85rem; opacity: 0.85; overflow-wrap: anywhere; }
 .aura-song a { color: inherit; }
+
+/* While an aura move shakes the page, it mustn't get wider (a scrollbar would flash up) */
+html:has(#aura-stage.on), html:has(#aura-stage.on) body { overflow-x: clip; }
