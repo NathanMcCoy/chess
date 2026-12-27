@@ -43,11 +43,17 @@ export function hexBoard(root, { geometry, onMove }) {
   const byName = new Map(cells.map(c => [c.name, c]));
   let state = { pieces: {}, dests: {}, lastMove: null, check: null, orientation: 'w' };
   let selected = null, drag = null;
+  let slide = null;          // a move just made: { from, to, at }, its piece still on its way there
+  let dropped = null;        // where a drag has just put a piece down: that one is there already
   let shapes = [], autoShapes = [], drawing = null;   // the user's, the page's, and one being drawn
 
   root.classList.add('hexboard');
   root.replaceChildren();
   const svg = el('svg', { viewBox: `${VIEW.x} ${VIEW.y} ${VIEW.w} ${VIEW.h}`, class: 'hex-svg', role: 'img', 'aria-label': 'Hexagonal chess board' }, root);
+  // The wooden frame: the board's own six-sided shape, a corner at the top, with room for the labels
+  const frame = size => Array.from({ length: 6 }, (_, i) => `${(size * Math.sin((Math.PI / 3) * i)).toFixed(3)},${(size * Math.cos((Math.PI / 3) * i)).toFixed(3)}`).join(' ');
+  el('polygon', { points: frame(10.5), class: 'hex-frame' }, svg);
+  el('polygon', { points: frame(10.32), class: 'hex-frame inner' }, svg);
   const cellLayer = el('g', {}, svg), markLayer = el('g', { class: 'hex-marks' }, svg), labelLayer = el('g', { class: 'hex-labels' }, svg);
   const pieceLayer = document.createElement('div');
   pieceLayer.className = 'cg-wrap hex-pieces';
@@ -114,8 +120,20 @@ export function hexBoard(root, { geometry, onMove }) {
       piece.style.top = `${((y - PIECE / 2 - VIEW.y) / VIEW.h) * 100}%`;
       if (drag?.from === name && drag.moved) { piece.classList.add('dragging'); drag.el = piece; placeDrag(); }
       pieceLayer.append(piece);
+      if (slide?.to === name) slideIn(piece, spot(byName.get(slide.from)), { x, y });
     }
     drawShapes();
+  }
+
+  // The piece that moved slides there. (The board is drawn afresh each time, so a slide under way
+  // carries on in the new drawing.)
+  const SLIDE_MS = 200;
+  function slideIn(piece, from, to) {
+    const gone = performance.now() - slide.at;
+    if (gone >= SLIDE_MS) { slide = null; return; }
+    const by = `translate(${((from.x - to.x) / PIECE) * 100}%, ${((from.y - to.y) / PIECE) * 100}%)`;
+    piece.style.zIndex = '8';
+    piece.animate([{ transform: by }, { transform: 'none' }], { duration: SLIDE_MS, easing: 'ease-in-out' }).currentTime = gone;
   }
 
   // Arrows, circles and badges: the page's, then the user's, then the one being drawn (fainter)
@@ -241,6 +259,7 @@ export function hexBoard(root, { geometry, onMove }) {
     drag = null;
     if (d.moved) {
       const to = cellAt(e.clientX, e.clientY);
+      dropped = to;
       if (!(to && to !== d.from && tryMove(d.from, to))) selected = to === d.from ? d.from : null;
     } else if (d.wasSelected) selected = null;   // a second tap on the same piece puts it down
     draw();
@@ -257,7 +276,15 @@ export function hexBoard(root, { geometry, onMove }) {
   return {
     set(next) {
       const turned = next.orientation && next.orientation !== state.orientation;
+      const was = state;
       state = { ...state, ...next };
+      const [from, to] = state.lastMove || [];
+      if (to && !turned && String(was.lastMove) !== String(state.lastMove)) {
+        // Only a move forward from the position before: its piece stood there, and no longer does
+        const moved = was.pieces[from] && !state.pieces[from] && state.pieces[to] && to !== dropped;
+        slide = moved && !matchMedia('(prefers-reduced-motion: reduce)').matches ? { from, to, at: performance.now() } : null;
+        dropped = null;
+      } else if (turned || !to) slide = null;
       if (selected && !movable(selected)) selected = null;
       if (turned) layout();
       draw();

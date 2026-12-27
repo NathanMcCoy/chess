@@ -22,10 +22,12 @@ import { lookOf } from './boards/aurasigns.js';
 import { listen, monoOf, paceFor, suited, SIZES } from './beats.js';
 import { auraFx } from './boards/aurafx.js';
 import { auraFilm } from './boards/aurafilm.js';
+import { flyToTray, ring, confetti } from './tablefx.js';
 
 const $ = id => document.getElementById(id);
 const COLOR_NAME = { w: 'White', b: 'Black' };
-const SYMBOL = { P: '♟', N: '♞', B: '♝', R: '♜', Q: '♛' };
+const PIECE = { P: 'pawn', N: 'knight', B: 'bishop', R: 'rook', Q: 'queen', K: 'king' };   // the pictures' names (css/pieces.css)
+const pieceEl = (type, side) => { const p = document.createElement('piece'); p.className = `${PIECE[type]} ${side === 'w' ? 'white' : 'black'}`; return p; };
 const MIN_THINK_MS = 350;   // even an instant reply waits this long, so you see your own move land
 const REVIEWS = 'chess.reviews.v1';   // game id -> its analysis, kept in this browser (the newest 30)
 const PREFS = 'chess.prefs.v1';       // the New game choices, and the watching switches
@@ -167,11 +169,12 @@ function render() {
     dests: free || yourTurn ? destsOf(s.state) : {},
   });
   if (auraOn()) auraWatch(s);
-  if (!replaying.on) sounds(s);   // (the replay puts them on the beat itself)
+  const stepped = !replaying.on && sounds(s);   // (the replay puts them on the beat itself)
   renderMoves(s);
   renderStatus(s);
   renderCard(s.live);
   renderPlayers(s);
+  if (stepped && !auraOn()) captureFx(s);   // (aura effects have their own, and move the camera)
   renderReview(s);
   renderWatching(s);
   $('first').disabled = $('prev').disabled = s.ply === 0 && !explore;
@@ -203,19 +206,36 @@ function render() {
 
 // The sounds: a move that has just appeared on the board (one more than last time, in the same game:
 // played, arrived, or stepped forward to), someone joining your game, and the game ending while you
-// watched. Opening a game, jumping, or going back makes none.
+// watched. Opening a game, jumping, or going back makes none. True for a move just made.
 let lastHeard = null;
 function sounds(s) {
   const now = { id: cur.id, line: s.pos.moves.join(' '), n: s.pos.moves.length, over: !!result, status: cur.view.status };
   const was = lastHeard;
   lastHeard = now;
-  if (!was || was.id !== now.id) return;
-  if (now.n === was.n + 1 && now.line.startsWith(was.line)) play(moveSound(s.pos.moves));
+  if (!was || was.id !== now.id) return false;
+  const stepped = now.n === was.n + 1 && now.line.startsWith(was.line);
+  if (stepped) play(moveSound(s.pos.moves));
   else if (was.status === 'waiting' && now.status === 'playing') play('start');
   if (result && !was.over && s.live && result.score !== '*') {
     const you = isLocal() ? null : cur.you;
-    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', aura.mating ? 3.8 : 0.25);   // aura effects: after the mate's animation
+    const wait = aura.mating ? 3.8 : 0.25;   // aura effects: after the mate's animation
+    play(!you || !result.winner ? 'end' : result.winner === you ? 'win' : 'lose', wait);
+    if (you && result.winner === you) setTimeout(() => { if (cur?.id === now.id && result) confetti(); }, wait * 1000);
   }
+  return stepped;
+}
+// A capture, just made: the piece flies from its square to the taker's tray (renderPlayers has just
+// put it there). Wherever it stood: a pawn taken in passing isn't on the square moved to.
+function captureFx(s) {
+  const states = s.played.states, n = s.pos.moves.length;
+  const before = mode.where(states[n - 1]), after = mode.where(states[n]), to = fromTo(s.pos.moves[n - 1])[1];
+  const mover = plySide(n - 1), theirs = p => p && (p === p.toUpperCase() ? 'w' : 'b') !== mover;
+  const square = theirs(before[to]) ? to : Object.keys(before).find(c => theirs(before[c]) && !after[c]);
+  if (!square) return;
+  const type = before[square].toUpperCase(), from = board.spot(square);
+  const tray = $(mover === orientation ? 'bottom-player' : 'top-player').querySelector('.taken');
+  ring(from);
+  flyToTray(from, [...tray.querySelectorAll(`.${PIECE[type]}`)].at(-1), `${PIECE[type]} ${mover === 'w' ? 'black' : 'white'}`);
 }
 function moveSound(line) {
   const r = replay(start, line);
@@ -635,6 +655,10 @@ function renderStatus(s) {
   status.classList.toggle('over', !!result && s.live);
   status.classList.toggle('broken', !!engineError && isBot());
   status.textContent = statusText(s);
+  const live = playing() && !result && s.live && !reviewing && !notice && !cur.problem && !engineError;
+  const turn = rules.turn(s.state);
+  status.classList.toggle('yours', live && !!cur.you && !isLocal() && turn === cur.you && !busy);
+  status.classList.toggle('thinking', live && isBot() && !!cur.you && (busy || turn !== cur.you));
 }
 
 function statusText(s) {
@@ -675,16 +699,24 @@ function renderPlayers(s) {
   }
   const onBoard = { w: 0, b: 0 };
   for (const [type, colour] of mode.pieces(s.state)) onBoard[colour] += VALUE[type] || 0;
-  const taken = side => {
-    // ︎ asks for the plain-text form of each symbol, not an emoji
-    const pieces = captured[side].sort((a, b) => VALUE[a] - VALUE[b]).map(t => SYMBOL[t] + '︎').join('');
-    const ahead = onBoard[side] - onBoard[otherSide(side)];
-    return pieces + (ahead > 0 ? ` +${ahead}` : '');
+  // Drawn again only when something changed, so a piece on its way there (captureFx) isn't cut off
+  const taken = (box, side) => {
+    const list = captured[side].sort((a, b) => VALUE[a] - VALUE[b]), ahead = onBoard[side] - onBoard[otherSide(side)];
+    const key = `${side} ${list.join('')} ${ahead}`;
+    if (box.dataset.has === key) return;
+    box.dataset.has = key;
+    box.replaceChildren(...list.map((t, i) => { const p = pieceEl(t, otherSide(side)); p.classList.toggle('first', t !== list[i - 1]); return p; }));
+    if (ahead > 0) { const n = document.createElement('span'); n.className = 'ahead'; n.textContent = `+${ahead}`; n.title = 'Ahead in pieces'; box.append(n); }
+    const names = Object.keys(PIECE).map(t => [list.filter(x => x === t).length, PIECE[t]]).filter(([n]) => n).map(([n, name]) => `${n} ${name}${n > 1 ? 's' : ''}`);
+    box.setAttribute('role', 'img');
+    box.setAttribute('aria-label', names.length ? `Has taken ${names.join(', ')}${ahead > 0 ? `; ahead by ${ahead}` : ''}` : 'Has taken nothing');
   };
   const turn = rules.turn(s.state);
   for (const [id, side] of [['bottom-player', orientation], ['top-player', otherSide(orientation)]]) {
     $(id).querySelector('.name').textContent = sideName(side);
-    $(id).querySelector('.taken').textContent = taken(side);
+    taken($(id).querySelector('.taken'), side);
+    const face = $(id).querySelector('.face');
+    if (face.dataset.side !== side) { face.dataset.side = side; face.replaceChildren(pieceEl('K', side)); }
     $(id).classList.toggle('to-move', s.live && !result && playing() && turn === side);
   }
 }
@@ -834,12 +866,16 @@ const REASONS = {
 function renderCard(live) {
   const box = $('gameover');
   box.hidden = !(result && live && !cardClosed && !reviewing && !aura.mating);   // an aura checkmate plays first
-  if (box.hidden) return;
+  if (box.hidden) { $('go-kings').replaceChildren(); return; }
   const card = box.querySelector('.go-card');
   const you = isLocal() ? null : cur.you;
   const mine = !you ? null : result.points ? result.points[you] : result.winner ? (result.winner === you ? 1 : 0) : 0.5;
   const outcome = mine === null || mine === 0.5 ? 'draw' : mine > 0.5 ? 'win' : 'loss';
   card.className = `go-card ${outcome}`;
+  // Both kings: the loser's is laid down. (Made once, as the card comes up, so it falls once.)
+  if (!$('go-kings').children.length) {
+    $('go-kings').replaceChildren(...['w', 'b'].map(c => { const k = pieceEl('K', c); k.classList.toggle('fallen', !!result.winner && result.winner !== c); return k; }));
+  }
   const who = c => (isLocal() ? COLOR_NAME[c] : sideName(c, true));
   $('go-title').textContent = result.reason === 'aborted' ? 'Called off'
     : result.points ? (result.giver === you ? 'You score ¾' : `${who(result.giver)} scores ¾`)

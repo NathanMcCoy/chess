@@ -417,6 +417,7 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   check(who, await page.locator('#resign').isHidden() && inCheck, 'the king is shown in check, and Resign has gone');
   await card.waitFor();
   check(who, (await cardText()) === 'You win! | By checkmate. Level 1, 2 moves. | 0-1' && await card.locator('.go-card.win').count() === 1, 'the card shows a win', await cardText());
+  check(who, await card.locator('.go-kings piece').count() === 2 && await card.locator('.go-kings piece.white.fallen').count() === 1, 'with the beaten king laid down');
   await card.getByRole('button', { name: 'View the board' }).click();
   check(who, await page.locator('#gameover').isHidden() && (await status(page)) === 'Checkmate. You win!', 'View the board closes the card, and the result stays in the panel');
   await page.reload();
@@ -431,8 +432,8 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await openBot(page, { color: 'w', level: 1 });
   await waitStatus(page, /^Your move\.$/, 'before the board moves');
   await page.evaluate(() => {
-    const play = document.querySelector('#v-game .play');
-    play.style.marginTop = `${document.querySelector('#board cg-board').getBoundingClientRect().height / 8}px`;
+    const box = document.querySelector('#v-game .board-box');
+    box.style.marginTop = `${document.querySelector('#board cg-board').getBoundingClientRect().height / 8}px`;
   });
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   await move(page, 'g1', 'f3', touch);
@@ -450,7 +451,11 @@ async function flow(page, who, { touch, mouse, freshPage }) {
   await waitMoves(page, 10, 'Stockfish answering bxa8=R');
   check(who, (await page.locator('#moves button').nth(8).innerText()) === 'bxa8=R', 'and plays the one you pick', await page.locator('#moves button').nth(8).innerText());
   check(who, await page.locator('#board cg-board piece.rook.white').count() === 3, 'the new rook is on the board');
-  check(who, !/♟/.test(await page.locator('#top-player .taken').innerText()), 'the promoted pawn isn’t counted as captured', await page.locator('#top-player .taken').innerText());
+  const [theirs, ours] = await page.evaluate(() => ['#top-player', '#bottom-player'].map(p => document.querySelector(`${p} .taken`).getAttribute('aria-label')));
+  check(who, !/pawn/.test(theirs) && await page.locator('#top-player .taken piece.pawn').count() === 0, 'the promoted pawn isn’t counted as captured', theirs);
+  check(who, /^Has taken 2 pawns, 1 bishop, 1 rook; ahead by \d+$/.test(ours) && await page.locator('#bottom-player .taken piece.black').count() === 4, 'your tray shows the pieces you’ve taken', ours);
+  await page.locator('.fx .flying').first().waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+  check(who, await page.locator('.fx .flying, .taken .coming').count() === 0, 'a captured piece lands in the tray, and nothing is left in the air');
   check(who, (await sounds())[0] === 'promote', 'promoting has its own sound', (await sounds()).join(' '));
   await screenshot(page, `${SHOTS}${who}.png`);
 
