@@ -7,7 +7,7 @@
   --on-cloth: #ffffff; --gold-on-cloth: #ffdc8a;
   --accent: #ffc93c; --accent-edge: #c9920c; --accent-text: #2a1a04; --accent-ink: #8a5600;
   --danger: #b3261e;
-  --shadow: 0 2px 6px rgba(0, 25, 30, 0.18), 0 8px 22px rgba(0, 25, 30, 0.2);
+  --shadow: 0 5px 14px rgba(0, 25, 30, 0.28);
   /* The board: two woods (three on the hex board), and its frame */
   --light-sq: #efd6a8; --mid-sq: #d3a26a; --dark-sq: #ad7443;
   --frame-lit: #8a5a34; --frame-wood: #5f3a1f; --frame-dark: #3a210f;
@@ -23,7 +23,7 @@
     --cloth-lit: #1c4c54; --cloth: #13363e; --cloth-far: #091c22;
     --gold-on-cloth: #f2c46d; --accent: #f5be45; --accent-edge: #a87812; --accent-ink: #f5c969;
     --danger: #e06c5a;
-    --shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 8px 22px rgba(0, 0, 0, 0.32);
+    --shadow: 0 5px 14px rgba(0, 0, 0, 0.42);
     --light-sq: #dfc394; --mid-sq: #c0905b; --dark-sq: #996338;
     --r-best: #7fd18b; --r-excellent: #5fc2b0; --r-good: #a9bcc5; --r-inaccuracy: #f2c46d; --r-mistake: #f0965a; --r-blunder: #f0705f;
   }
