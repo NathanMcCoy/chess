@@ -5,14 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Chess · pacificfish</title>
   <meta name="description" content="Play chess or Gliński's hexagonal chess against a friend, anyone online, or a bot. Watch games being played and review past ones.">
-  <meta name="theme-color" content="#0d2a3a">
+  <meta name="theme-color" content="#28707a" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#13363e" media="(prefers-color-scheme: dark)">
   <!-- The icon (made by tools/build-icons.mjs from favicon.svg) -->
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/vendor/chessground.base.css">
-  <link rel="stylesheet" href="/vendor/chessground.cburnett.css">
+  <link rel="stylesheet" href="/css/pieces.css">
   <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/table.css">
   <!-- The bug button (only in browsers that opened the site with ?bugs=on): a picture and a note,
        sent through bugs.pacificfish.ca to the admin site's Bug reports. Same file as the admin site's bugreport.js. -->
   <script src="/js/bugreport.js" data-app="chess" data-endpoint="https://bugs.pacificfish.ca/api/bugs" data-storage="chess.name.v1"></script>
@@ -42,40 +44,38 @@
   </header>
 
   <!-- Home: the mode's board (just to look at), exactly where a game's board goes, and the four
-       places where a game's panel goes. The rows above and below the board stand for the players'. -->
+       places where the players and the panel go -->
   <main id="v-home" class="view layout home" hidden>
     <section class="play" aria-hidden="true">
-      <div class="player"><span class="clock">0:00</span></div>
       <div class="board-box">
         <div id="home-board" class="board"></div>
         <div id="home-hexboard" hidden></div>
       </div>
-      <div class="player"><span class="clock">0:00</span></div>
     </section>
     <aside class="home-side">
     <h1 class="home-title" id="home-title">Chess</h1>
     <div class="tiles" id="home-tiles">
-      <a class="tile primary" href="/#new" data-nav data-place="#new"><b>New game</b><span id="tile-new-sub">Play a person, Stockfish, or two players here</span></a>
-      <a class="tile" href="/#live" data-nav data-place="#live"><b>Live games</b><span>Join a game someone’s waiting to play, or watch one being played</span></a>
-      <a class="tile" href="/#past" data-nav data-place="#past"><b>Past games</b><span>Replay and review finished games</span></a>
-      <button type="button" class="tile mode-open"><b>Change game mode</b><span id="mode-now">Now: Chess</span></button>
+      <a class="tile primary" href="/#new" data-nav data-place="#new"><i class="pic" aria-hidden="true"><piece class="knight black"></piece><piece class="pawn white"></piece></i><b>New game</b><span id="tile-new-sub">Play a person, Stockfish, or two players here</span></a>
+      <a class="tile" href="/#live" data-nav data-place="#live"><i class="pic" aria-hidden="true"><svg viewBox="0 0 54 54"><rect x="6" y="17" width="42" height="26" rx="4" fill="#4a2b17"/><path d="M13 11h9v6h-9zM32 14h9v3h-9z" fill="#ffc93c"/><circle cx="17.500" cy="30" r="8.500" fill="#fff6df"/><circle cx="36.500" cy="30" r="8.500" fill="#fff6df"/><path d="M17.500 24.500V30l4 2.500M36.500 24.500V30l-3.500 3" stroke="#2a1c12" stroke-width="2" fill="none" stroke-linecap="round"/></svg></i><b>Live games</b><span>Join a game someone’s waiting to play, or watch one being played</span></a>
+      <a class="tile" href="/#past" data-nav data-place="#past"><i class="pic" aria-hidden="true"><svg viewBox="0 0 54 54"><path d="M13 9h25l4 4v33H13z" fill="#fff6df"/><path d="M38 9v4h4" fill="#d9bd8a"/><path d="M18 18h8M30 18h7M18 24h8M30 24h7M18 30h8M30 30h7M18 36h8" stroke="#6d5b4a" stroke-width="2.500" stroke-linecap="round"/><path d="M33 43l11-14 4 3-11 14-5 2z" fill="#28707a"/></svg></i><b>Past games</b><span>Replay and review finished games</span></a>
+      <button type="button" class="tile mode-open"><i class="pic" aria-hidden="true"><svg viewBox="0 0 54 54"><path d="M8 11h10v10H8zM18 21h10v10H18z" fill="#efd6a8"/><path d="M18 11h10v10H18zM8 21h10v10H8z" fill="#5f3a1f"/><g stroke="#3a210f" stroke-width="1"><path d="M31 27l4-7h8l4 7-4 7h-8z" fill="#efd6a8"/><path d="M31 41l4-7h8l4 7-4 7h-8z" fill="#5f3a1f"/><path d="M19 34l4-7h8l4 7-4 7h-8z" fill="#d3a26a"/></g></svg></i><b>Change game mode</b><span id="mode-now">Now: Chess</span></button>
     </div>
 
     <!-- New game: in place of the four places, beside the board (bug 16, Nov 29). Still at /#new. -->
     <section id="v-new" class="home-new" hidden>
       <div class="home-new-head"><h2 id="ng-title">New game</h2><a class="back" href="/" data-nav data-place="">Back</a></div>
     <form id="new-form" class="new-form" novalidate>
-      <fieldset class="seg" id="ng-against">
+      <fieldset class="seg cards" id="ng-against">
         <legend>Play against</legend>
-        <label><input type="radio" name="against" value="person" checked><span>A person</span></label>
-        <label><input type="radio" name="against" value="bot"><span id="ng-bot-name">Stockfish</span></label>
-        <label><input type="radio" name="against" value="local"><span>Two players here</span></label>
+        <label><input type="radio" name="against" value="person" checked><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.500 4a3.700 3.700 0 1 1 0 7.400 3.700 3.700 0 0 1 0-7.400zM1.500 20c0-4.600 3-7 7-7s7 2.400 7 7zM16 5a3.200 3.200 0 1 1-.3 6.400 5.500 5.500 0 0 0 0-6.300zM17 20c0-3-.9-5.200-2.400-6.700 4.600-.8 7.900 1.700 7.900 6.700z"/></svg>A person</span></label>
+        <label><input type="radio" name="against" value="bot"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M11 2h2v3h5a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3h5zM8 9.500a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm8 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM8 15.500v1.700h8v-1.700zM.5 10h1.500v5H.5zM22 10h1.500v5H22z"/></svg><b id="ng-bot-name">Stockfish</b></span></label>
+        <label><input type="radio" name="against" value="local"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M7 1.500h10a2 2 0 0 1 2 2v17a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-17a2 2 0 0 1 2-2zM7.500 5v14h9V5zM8.800 11.300h6.400v1.400H8.800zM12 6.200a1.900 1.900 0 1 1 0 3.800 1.900 1.900 0 0 1 0-3.800zM12 14a1.900 1.900 0 1 1 0 3.800 1.900 1.900 0 0 1 0-3.800z"/></svg>Two players here</span></label>
       </fieldset>
-      <fieldset class="seg" id="ng-side">
+      <fieldset class="seg cards" id="ng-side">
         <legend>Play as</legend>
-        <label><input type="radio" name="side" value="random" checked><span>Random</span></label>
-        <label><input type="radio" name="side" value="w"><span>White</span></label>
-        <label><input type="radio" name="side" value="b"><span>Black</span></label>
+        <label><input type="radio" name="side" value="random" checked><span><i class="either" aria-hidden="true"><piece class="king white"></piece><piece class="king black"></piece></i>Random</span></label>
+        <label><input type="radio" name="side" value="w"><span><piece class="king white"></piece>White</span></label>
+        <label><input type="radio" name="side" value="b"><span><piece class="king black"></piece>Black</span></label>
       </fieldset>
       <div id="ng-person">
         <fieldset class="seg wrap" id="ng-presets">
@@ -153,7 +153,7 @@
   <!-- A game: being played, watched, or finished (and reviewed) -->
   <main id="v-game" class="view layout" hidden>
     <section class="play">
-      <div class="player" id="top-player"><span class="name"></span><span class="taken"></span><span class="clock" hidden></span></div>
+      <div class="player" id="top-player"><span class="face" aria-hidden="true"></span><span class="name"></span><span class="taken"></span><span class="clock" hidden></span></div>
       <div class="board-box">
         <div id="evalbar" class="evalbar" hidden aria-label="Evaluation"><div class="fill"></div><span class="score"></span></div>
         <!-- The stage and camera are for aura effects (js/boards/aurafx.js) -->
@@ -161,6 +161,7 @@
         <div id="hexboard" hidden></div>
         <div id="gameover" class="gameover" hidden>
           <div class="go-card" role="dialog" aria-labelledby="go-title" aria-describedby="go-reason">
+            <div class="go-kings" id="go-kings" aria-hidden="true"></div>
             <p class="go-score" id="go-score"></p>
             <h2 id="go-title"></h2>
             <p class="go-reason" id="go-reason"></p>
@@ -182,7 +183,7 @@
           </div>
         </dialog>
       </div>
-      <div class="player" id="bottom-player"><span class="name"></span><span class="taken"></span><span class="clock" hidden></span></div>
+      <div class="player" id="bottom-player"><span class="face" aria-hidden="true"></span><span class="name"></span><span class="taken"></span><span class="clock" hidden></span></div>
     </section>
 
     <aside class="panel">
@@ -248,10 +249,10 @@
 
       <div class="actions">
         <button type="button" id="review-game" class="primary">Review game</button>
-        <button type="button" id="undo">Take back</button>
-        <button type="button" id="resign">Resign</button>
-        <button type="button" id="flip">Flip board</button>
-        <button type="button" id="download">Download PGN</button>
+        <button type="button" id="undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></svg>Take back</button>
+        <button type="button" id="resign"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 22V3M5 4h13l-3 4.500 3 4.500H5"/></svg>Resign</button>
+        <button type="button" id="flip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20V5M3.500 8.500L7 5l3.500 3.500M17 4v15M13.500 15.500L17 19l3.500-3.500"/></svg>Flip board</button>
+        <button type="button" id="download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10.500l5 5 5-5M4 20.500h16"/></svg>Download PGN</button>
       </div>
       <label class="switch" id="auto-turn-row" hidden><input type="checkbox" id="auto-turn"><span>Turn the board to whoever’s move it is</span></label>
       <p class="hint">Right-click and drag to draw an arrow, right-click a square to circle it. Hold Shift, Ctrl or Alt for other colours. Click the board to clear them.</p>

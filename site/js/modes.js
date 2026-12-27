@@ -11,6 +11,7 @@
 //   k                  the review's winning-chances curve (review.js)
 //   inCheck(state), checkCell(state)   the king in check (the board marks it)
 //   stalemated         the score of a stalemated position for the side to move (Gliński's ¼)
+//   where(state)       { e4: "P", ... }: what stands where (capitals: White's)
 //   pieces(state)      [[type 'P'..'K', colour]] for what's been captured and who's ahead
 //   pgn                square chess only: the game can be downloaded as PGN
 //   square             played on the square board with Stockfish
@@ -28,11 +29,21 @@ const COLOR = { w: 'white', b: 'black' };
 export const MOVE = /^([a-l]\d{1,2})([a-l]\d{1,2})([qrbn]?)$/;
 export const fromTo = m => { const x = MOVE.exec(m || ''); return x ? [x[1], x[2]] : null; };
 
+// What stands where on the square board, from a FEN
+function whereSquare(fen) {
+  const out = {};
+  fen.split(' ')[0].split('/').forEach((row, k) => {
+    let file = 0;
+    for (const ch of row) { if (/\d/.test(ch)) file += Number(ch); else out['abcdefgh'[file++] + (8 - k)] = ch; }
+  });
+  return out;
+}
+
 // --- Boards: the same few calls for both -------------------------------------------------------
 //   set({ state, orientation 'w' | 'b', last [from, to] | null, check, color, dests: { from: [to] } })
 //     color: whose pieces may be picked up (with no dests: premoves only, on the square board)
 //   setAutoShapes([{ orig, dest, brush } | { orig, badge: { rating, text } }]), clearShapes()
-//   cancelPremove(), playPremove(), redraw()
+//   cancelPremove(), playPremove(), redraw(), spot(cell): where a square is on screen, { x, y (its middle), size }
 function squareBoard(root, onMove) {
   const cg = Chessground(root, {
     coordinates: true,
@@ -73,6 +84,11 @@ function squareBoard(root, onMove) {
     cancelPremove() { cg.cancelPremove(); },
     playPremove() { cg.playPremove(); },
     redraw() { cg.redrawAll(); },
+    spot(cell) {
+      const b = root.querySelector('cg-board').getBoundingClientRect(), size = b.width / 8;
+      const f = cell.charCodeAt(0) - 97, r = Number(cell[1]) - 1, black = cg.state.orientation === 'black';
+      return { x: b.x + ((black ? 7 - f : f) + 0.5) * size, y: b.y + ((black ? r : 7 - r) + 0.5) * size, size };
+    },
     // Where it is, taken now (before a camera zooms in on it: chessground sizes its pieces by this)
     measure() { cg.state.dom.bounds.clear(); cg.state.dom.bounds(); },
   };
@@ -88,6 +104,10 @@ function hexBoardAdapter(root, onMove) {
     clearShapes() { b.clearShapes(); },
     cancelPremove() {},   // no premoves on the hex board (yet)
     playPremove() {},
+    spot(cell) {
+      const b = root.querySelector(`polygon[data-cell="${cell}"]`).getBoundingClientRect();
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2, size: b.height * 0.82 };
+    },
     redraw() {},          // it places taps by where it is at the time, so it needn't re-measure
   };
 }
@@ -212,6 +232,7 @@ const chessMode = {
   inCheck: state => new Chess(state).inCheck(),
   checkCell: state => new Chess(state).inCheck(),   // chessground finds the king itself
   stalemated: { cp: 0 },
+  where: whereSquare,
   pieces: piecesOf(chessRules.engine),
   firstNumber: start => Number(start.split(' ')[5]) || 1,
 };
@@ -242,6 +263,7 @@ const hexMode = {
     return Object.keys(pieces).find(c => pieces[c] === king) || null;
   },
   stalemated: { cp: -500 },   // ¼ to the side stalemated
+  where: state => hexRules.pieces(state),
   pieces: piecesOf(hexRules.engine),
   firstNumber: () => 1,
 };
