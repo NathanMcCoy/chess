@@ -4,8 +4,10 @@
    app.css has the colours and the parts every page shares. */
 
 /* ---------- The cloth ---------- */
+/* It scrolls with the page: fixed, WebKit draws the whole window again at every step of a scroll */
+body { position: relative; }
 body::before {
-  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='32'%3E%3Cg fill='none' stroke='white' stroke-opacity='.05' stroke-width='1.5'%3E%3Ccircle cx='32' cy='32' r='31'/%3E%3Ccircle cx='32' cy='32' r='20'/%3E%3Ccircle cx='0' cy='16' r='31'/%3E%3Ccircle cx='64' cy='16' r='31'/%3E%3C/g%3E%3C/svg%3E"),
     radial-gradient(circle at 42% 45%, var(--cloth-lit) 0, var(--cloth) 45%, var(--cloth-far) 100%);
@@ -103,18 +105,24 @@ body[data-view="home"] .menu { visibility: hidden; }
 .layout .board-box {
   padding: var(--frame); border-radius: 10px;
   background: linear-gradient(135deg, var(--frame-lit), var(--frame-wood) 40%, var(--frame-dark));
-  box-shadow: inset 0 1px 1px rgba(255, 225, 180, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.35), 0 3px 5px rgba(0, 15, 20, 0.35), 0 16px 34px rgba(0, 15, 20, 0.42);
+  box-shadow: 0 8px 16px rgba(0, 15, 20, 0.45);
 }
+/* The frame's edges are lines, not inset shadows: those alone took WebKit 45 ms a frame */
+.layout .board-box::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  border: 1px solid rgba(0, 0, 0, 0.35); border-top-color: rgba(255, 225, 180, 0.4);
+}
+body.hex-page .board-box::after { display: none; }
 .layout .aura-stage { box-shadow: 0 0 0 1.5px rgba(20, 8, 0, 0.6); border-radius: 2px; }
 body.hex-page .board-box { padding: 0; background: none; box-shadow: none; }
 
 /* The grain: thin wavy lines over both woods. The squares' two colours stay variables: the aura
    replay (js/boards/aurafilm.js) changes them, and there the grain goes, as the camera redraws it all */
 cg-board {
-  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 100' preserveAspectRatio='none'%3E%3Cg fill='none' stroke='%23552a08' stroke-opacity='.13'%3E%3Cpath d='M0 6q60 5 120 0t150 2 130-2M0 27q90-6 170 0t230 1M0 45q50 6 130 1t120 3 150-3M0 71q80-5 150 1t250-2M0 90q70 5 160 0t240 2'/%3E%3Cpath stroke-width='2.500' stroke-opacity='.07' d='M0 16q100 7 200 0t200 1M0 57q80-7 190 0t210-1M0 81q110 6 210 0t190 1'/%3E%3C/g%3E%3C/svg%3E");
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' xmlns:x='http://www.w3.org/1999/xlink' width='800' height='800' viewBox='0 0 800 800'%3E%3Cdefs%3E%3Cg id='g'%3E%3Cg fill='none' stroke='%23552a08' stroke-opacity='.13'%3E%3Cpath d='M0 6q60 5 120 0t150 2 130-2M0 27q90-6 170 0t230 1M0 45q50 6 130 1t120 3 150-3M0 71q80-5 150 1t250-2M0 90q70 5 160 0t240 2'/%3E%3Cpath stroke-width='2.500' stroke-opacity='.07' d='M0 16q100 7 200 0t200 1M0 57q80-7 190 0t210-1M0 81q110 6 210 0t190 1'/%3E%3C/g%3E%3C/g%3E%3C/defs%3E%3Cuse x:href='%23g' x='0' y='0'/%3E%3Cuse x:href='%23g' x='400' y='0'/%3E%3Cuse x:href='%23g' x='0' y='100'/%3E%3Cuse x:href='%23g' x='400' y='100'/%3E%3Cuse x:href='%23g' x='0' y='200'/%3E%3Cuse x:href='%23g' x='400' y='200'/%3E%3Cuse x:href='%23g' x='0' y='300'/%3E%3Cuse x:href='%23g' x='400' y='300'/%3E%3Cuse x:href='%23g' x='0' y='400'/%3E%3Cuse x:href='%23g' x='400' y='400'/%3E%3Cuse x:href='%23g' x='0' y='500'/%3E%3Cuse x:href='%23g' x='400' y='500'/%3E%3Cuse x:href='%23g' x='0' y='600'/%3E%3Cuse x:href='%23g' x='400' y='600'/%3E%3Cuse x:href='%23g' x='0' y='700'/%3E%3Cuse x:href='%23g' x='400' y='700'/%3E%3C/svg%3E");
   background-color: var(--light-sq);
   background-image: var(--grain), repeating-conic-gradient(var(--dark-sq) 0 25%, var(--light-sq) 0 50%);
-  background-size: 50% 12.5%, 25% 25%;
+  background-size: 100% 100%, 25% 25%;   /* (the grain is one picture: 16 small ones draw slower) */
   border-radius: 2px;
 }
 .aura-stage.film cg-board { background-image: none, repeating-conic-gradient(var(--dark-sq) 0 25%, var(--light-sq) 0 50%); }
