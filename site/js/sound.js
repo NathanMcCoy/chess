@@ -8,6 +8,8 @@
 //   volume(), setVolume(0-100)   kept in this browser; 50 unless changed, 0 is silent
 //   audio()      { ctx, out } to play something longer through the same volume (the aura replay's song); null: no sound
 //   hold(on)     everything stops where it is, and goes on from there (the replay's pause)
+//   music(on, after)   the replay's song is music: an iPhone plays it through the speaker even with its silent switch on
+//   onCutOff(f)  f is called when the phone stops the sound by itself (a call, earbuds taken out)
 //   heard        the names played so far, newest last (the tests read it)
 const KEY = 'chess.volume.v1';
 let level = 50;
@@ -32,6 +34,7 @@ function context() {
       master = ctx.createGain();
       master.connect(limit).connect(ctx.destination);
       applyLevel();
+      ctx.addEventListener('statechange', () => { if (!held && !waking && ctx.state !== 'running') cutOff(); });
     } catch { ctx = null; return null; }
   }
   return ctx;
@@ -41,9 +44,19 @@ function applyLevel() { if (master && !held) master.gain.value = (level / 50) **
 // The first press anywhere lets audio play from then on
 function unlock() {
   const c = context();
-  if (c && !held && c.state === 'suspended') c.resume().catch(() => {});
+  if (c && !held && c.state !== 'running') c.resume().catch(() => {});   // ('suspended', or an iPhone's 'interrupted')
 }
-let held = false, holding = 0;
+let cutOff = () => {};
+export function onCutOff(f) { cutOff = f; }
+// An iPhone treats a page's sounds like its ringer: the silent switch mutes them, except in earbuds. Said to be
+// music, they play regardless, but stop whatever music the phone was playing: so only while a song is on.
+let sessionTimer = 0;
+export function music(on, after = 0) {
+  clearTimeout(sessionTimer);
+  const set = () => { try { if (navigator.audioSession) navigator.audioSession.type = on ? 'playback' : 'auto'; } catch { /* older phones */ } };
+  if (after) sessionTimer = setTimeout(set, after * 1000); else set();
+}
+let held = false, holding = 0, waking = false;
 export function hold(on) {
   if (held === on) return;
   held = on;
@@ -54,13 +67,13 @@ export function hold(on) {
   if (on) {
     master.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
     holding = setTimeout(() => ctx.suspend().catch(() => {}), 60);
-  } else ctx.resume().then(() => { if (!held) { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime((level / 50) ** 2, ctx.currentTime, 0.012); } }).catch(() => {});
+  } else { waking = true; ctx.resume().then(() => { if (!held) { master.gain.cancelScheduledValues(ctx.currentTime); master.gain.setTargetAtTime((level / 50) ** 2, ctx.currentTime, 0.012); } }).catch(() => {}).finally(() => { waking = false; }); }
 }
 for (const type of ['pointerdown', 'keydown']) addEventListener(type, unlock, { capture: true, passive: true });
 
 export function audio() {
   const c = context();
-  if (!held && c?.state === 'suspended') c.resume().catch(() => {});
+  if (!held && c && c.state !== 'running') c.resume().catch(() => {});
   return c && { ctx: c, out: master };
 }
 export const volume = () => level;

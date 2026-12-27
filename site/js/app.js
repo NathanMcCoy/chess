@@ -16,7 +16,7 @@ import {
 import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
 import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
-import { play, heard, volume, setVolume, audio, hold } from './sound.js';
+import { play, heard, volume, setVolume, audio, hold, music, onCutOff } from './sound.js';
 import { judge, readBook, readOpenings, checkers, hype, peaks, small } from './aura.js';
 import { lookOf } from './boards/aurasigns.js';
 import { listen, monoOf, paceFor, suited, SIZES } from './beats.js';
@@ -429,6 +429,7 @@ async function startReplay() {
   render();
   replayText('Aura replay: getting ready…');
   const naming = openingNames();
+  music(true);
   const sound = audio();   // now, while the press that asked for it still counts
   // Stockfish looks at the whole game, if it can within a few seconds: knowing where the great moves are lets them
   // have the best of the song. (Any it hasn't reached by then, it looks at while the replay goes.)
@@ -551,6 +552,7 @@ function pauseReplay(on = !replaying.paused) {
   $('aura-pause').textContent = on ? 'Play' : 'Pause';
 }
 $('aura-pause').onclick = () => pauseReplay();
+onCutOff(() => pauseReplay(true));   // earbuds taken out, or a call: it waits, as a music app does
 // A press on the board does the same (it's a picture until the replay is over: its squares aren't where they look)
 for (const type of ['pointerdown', 'mousedown', 'touchstart', 'contextmenu', 'click']) {
   addEventListener(type, e => {
@@ -581,6 +583,7 @@ function stopReplay(fade = 0.3) {
     replaying.player = null;
   }
   hold(false);
+  music(false, fade + 0.1);
   $('aura-replay').checked = false;
   replayText();
   stopEngines('aura');
