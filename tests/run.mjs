@@ -1551,11 +1551,19 @@ async function auraFlow(page, who, { touch }) {
       }
     };
   });
+  // An iPhone's audio session (silent switch) stood in for, and the page's audio kept, to cut it off as a phone would
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'audioSession', { value: { type: 'auto' }, configurable: true });
+    if (globalThis.AudioContext) globalThis.AudioContext = class extends AudioContext { constructor(...a) { super(...a); globalThis.pageAudio = this; } };
+  });
+  const session = () => page.evaluate(() => navigator.audioSession.type);
   // The aura replay: a finished game made without aura effects, played to the song, a move on each beat
   await open(['e2e4', 'e7e5', 'f1c4', 'b8c6', 'd1h5', 'g8f6', 'h5f7'], false);
   await page.evaluate(() => { document.querySelector('#go-close').click(); });
   const box2 = page.locator('#aura-replay');
+  check(who, (await session()) === 'auto', 'the moves’ own sounds leave the phone’s music and silent switch alone', await session());
   await box2.check();
+  check(who, (await session()) === 'playback', 'the replay’s song counts as music, so an iPhone’s silent switch doesn’t mute it', await session());
   await page.waitForFunction(() => chessReplay.length >= 7, null, { timeout: 30000 });
   await playing('mate');
   await screenshot(page, `${SHOTS}${who}-replay.png`);
@@ -1589,8 +1597,19 @@ async function auraFlow(page, who, { touch }) {
   await page.waitForFunction(n => chessReplay.length > n, later.moves, { timeout: 15000 });
   const after = await page.evaluate(() => chessReplay.map(m => m.late));
   check(who, (await pause.innerText()) === 'Pause' && after.at(-1) > -30 && after.at(-1) < 400, 'and it goes on from there, still on the beat', after.join());
+  if (await page.evaluate(() => globalThis.pageAudio?.state === 'running')) {   // (not Playwright's WebKit: no Web Audio)
+    await page.evaluate(() => pageAudio.suspend());
+    await page.waitForTimeout(150);
+    check(who, (await pause.innerText()) === 'Play', 'when the phone cuts the sound off, the replay pauses');
+    await pause.click();
+    await page.waitForFunction(() => pageAudio.state === 'running', null, { timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    check(who, (await pause.innerText()) === 'Pause' && await page.evaluate(() => pageAudio.state) === 'running', 'and Play brings both back');
+  }
   await pause.click();
   await box2.uncheck();
+  await page.waitForFunction(() => navigator.audioSession.type === 'auto', null, { timeout: 3000 }).catch(() => {});
+  check(who, (await session()) === 'auto', 'and afterwards the phone’s sound is as it was', await session());
   check(who, await pause.isHidden() && await page.locator('#aura-stage.film, #aura-stage.paused').count() === 0 && (await moving()) === 'none' && await page.locator('#board cg-board piece').evaluateAll(all => all.every(p => p.style.visibility !== 'hidden')), 'stopped while paused, the board is as it was');
   const stoppedAt = await page.evaluate(() => chessReplay.length);
   await page.waitForTimeout(1600);
