@@ -17,7 +17,7 @@ import { nameChip, ensureName, currentName, onName } from './name.js';
 import { thumb } from './boards/thumb.js';
 import { MODES, modeOf, boardFor, fromTo, VALUE } from './modes.js';
 import { play, heard, volume, setVolume, audio, hold, music, onCutOff } from './sound.js';
-import { judge, readBook, readOpenings, checkers, hype, peaks, small } from './aura.js';
+import { judge, rare, readBook, readOpenings, checkers, hype, peaks, small } from './aura.js';
 import { lookOf } from './boards/aurasigns.js';
 import { listen, monoOf, paceFor, suited, SIZES } from './beats.js';
 import { auraFx } from './boards/aurafx.js';
@@ -299,6 +299,7 @@ async function auraVerdict(line, states, late = null) {
     let streak = 0;
     while (n - 2 * streak > 0 && mode.inCheck(states[n - 2 * streak])) streak++;
     const seed = [...cur.id].reduce((a, c) => a + c.charCodeAt(0), 0);   // games start from different looks
+    what = rare(what, line, states);
     return { ...what, turn: seed + (n >> 1) + (n % 2) * 2, streak: what.style === 'mate' ? 1 : streak };
   };
   const sure = judge(move);   // checkmate and en passant need no look from Stockfish
@@ -336,12 +337,13 @@ async function auraMove(s) {
     if (!cue && !aura.mating && !s.live) await wait(150);   // stepping through quickly: only where you stop is looked at
     if (!still()) return;
     if (replaying.paused && !cue) return;   // looking about while it's paused
-    const what = cue ? cue.what : auraFresh(await auraVerdict(line, states, wait(AURA_LATE_MS)), line);
+    let what = cue ? cue.what : auraFresh(await auraVerdict(line, states, wait(AURA_LATE_MS)), line);
     if (!what || !still()) return;
     if (!cue && what.kind !== 'mate') await wait(170 - (performance.now() - began));   // the piece lands first (on a mate, the animation brings it)
     if (!still()) return;
     // The camera stays put while you're holding a piece, or short of time
     const clocks = cur.view.clocks, low = !!cur.you && !!clocks && s.live && playing() && clocks[cur.you] - (cur.view.running === cur.you ? performance.now() - cur.at : 0) < 20_000;
+    if (what.plain && (low || auraHeld || matchMedia('(prefers-reduced-motion: reduce)').matches)) what = { ...what.plain, turn: what.turn, streak: what.streak };   // nothing that covers the board then
     aura.shown.push(what.kind);
     if (!cue) auraSound(what);
     const over = fx.play(what, { orientation, camera: !low && !auraHeld, rate: cue?.rate, rest: cue && !small(what) ? film.hand(cue.move) : null,

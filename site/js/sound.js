@@ -216,6 +216,21 @@ const SOUNDS = {
   'aura-double': (c, t) => { for (const at of [0.75, 1.45]) for (let i = 0; i < 5; i++) knock(c, t + at + i * 0.035, { pitch: 2 + Math.random() * 2, gain: 0.3, click: 2, len: 0.4 }); },
   'aura-under': (c, t) => notes(c, t + 0.2, [587, 659, 740, 880, 988, 1175, 1319, 1480], 0.12, { len: 0.6, gain: 0.045 }),
   'aura-fork': (c, t) => { for (const at of [0.37, 0.45]) knock(c, t + at, { pitch: 2.8, gain: 0.25, click: 1.8, len: 0.5 }); },
+  // A rising hum held, and let go (started 0.45 s in, so it breaks on a gold move's first blow)
+  'aura-charge': (c, t) => { hit(c, t, { from: 60, to: 260, len: 0.5, gain: 0.3 }); rush(c, t, { len: 0.3, gain: 0.35 }); notes(c, t + 0.3, [1760, 1319, 988, 740], 0.05, { len: 0.9, gain: 0.05 }); },
+  // Two notes of a whistle across the desert for each of them, spurs, and a bell
+  'aura-standoff': (c, t) => {
+    for (const [at, low] of [[0.15, 1], [0.85, 0.75]]) { notes(c, t + at, [880 * low, 1175 * low, 880 * low, 1175 * low], 0.085, { len: 0.22, gain: 0.07 }); tone(c, t + at + 0.36, 988 * low, { len: 0.5, gain: 0.07 }); }
+    for (const at of [0.75, 0.83, 1.5, 1.58]) knock(c, t + at, { pitch: 3.4, gain: 0.14, click: 1.6 });
+    tone(c, t + 1.45, 196, { len: 1.3, gain: 0.16 }); tone(c, t + 1.45, 294, { len: 1.1, gain: 0.08 });
+  },
+  // Alone in the dark; then a chord a step higher for each shape, and all of it
+  'aura-ascend': (c, t) => {
+    rush(c, t + 0.15, { len: 0.6, gain: 0.2 }); tone(c, t + 0.15, 262, { len: 0.7, gain: 0.05 });
+    for (const [at, root] of [[0.75, 392], [0.95, 440], [1.2, 494], [1.45, 587]]) for (const k of [1, 1.26, 1.5]) tone(c, t + at, root * k, { len: at > 1.4 ? 1.3 : 0.4, gain: 0.05 });
+    notes(c, t + 1.5, [1175, 1480, 1760, 2349], 0.06, { len: 1, gain: 0.04 });
+  },
+  'aura-soul': (c, t) => { notes(c, t + 0.05, [659, 784, 988, 1319, 1568], 0.13, { len: 1, gain: 0.045 }); rush(c, t + 0.4, { len: 0.8, gain: 0.07 }); },
   'aura-promotion': (c, t) => notes(c, t + 0.1, [523, 659, 784, 1047, 1319], 0.07, { len: 0.7, gain: 0.05 }),
   // It slips past; the thread drawn tight; the cut; the storm of cuts; the cross, and what stands up behind it
   'aura-passant': (c, t) => {

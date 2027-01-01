@@ -271,6 +271,20 @@ const SIGNS = {
       dot(o, x + Math.cos(a) * v, y + Math.sin(a) * v - end * end * (0.3 + bz), 0.025 + bz * 0.05, bz > 0.6 ? e.core : e.hot, clamp(1.15 - end - by * 0.3));
     }
   },
+  // A queen won: her ghost leaves the board, swelling as it goes, and comes apart
+  soul(o, s, e) {
+    const p = clamp((s - 0.08) / 1.3), size = 1 + 2.1 * ease(p * 1.1), y = e.cy - 0.25 - 1.5 * p * p, x = e.cx + Math.sin(s * 5) * 0.12 * p, a = clamp((s - 0.05) / 0.12) * (1 - clamp((p - 0.5) / 0.45));
+    const them = e.color === 'w' ? 'b' : 'w', light = e.art?.('q', them, '255,255,255'), tone = e.art?.('q', them, e.hot);
+    const halo = o.createRadialGradient(x, y, 0.1, x, y, size * 0.85);
+    halo.addColorStop(0, `rgba(${e.core},${0.6 * a})`); halo.addColorStop(1, `rgba(${e.hot},0)`);
+    o.fillStyle = halo; o.fillRect(x - size, y - size, size * 2, size * 2);
+    for (const [img, far, clear] of [[tone, 1.14, 0.5], [light, 1, 0.92]]) if (img) { o.globalAlpha = a * clear; o.drawImage(img, x - (size * far) / 2, y - (size * far) / 2, size * far, size * far); }
+    o.globalAlpha = 1;
+    for (const [bx, by, bz] of e.bits.slice(0, e.slow ? 40 : 130)) {   // grain by grain, the top of her first
+      const age = s - 0.5 - by * 0.45;
+      if (age > 0) dot(o, x + (bx - 0.5) * size * 0.8 + Math.sin(age * 4 + bz * 9) * 0.3 * age, y + (by - 0.5) * size * 0.8 - age * (0.8 + bz * 1.8), 0.02 + bz * 0.05, bz > 0.4 ? '255,255,255' : e.hot, clamp(1 - age / 0.75));
+    }
+  },
 };
 
 // What a sign puts behind the piece that moved (drawn under it, over the board). En passant: what was standing
@@ -409,6 +423,24 @@ const POOL = {
       o.fillStyle = `rgba(${(x + y) % 2 ? e.hot : e.core},${lit * 0.8})`;
       o.fillRect(x + 0.5 - small, y + 0.5 - small, small * 2, small * 2);
     }
+  },
+  // The whole board's light floods in to the piece; held; and it all goes back out at once
+  charge(o, s, e) {
+    const far = (x, y) => Math.hypot(x + 0.5 - e.cx, y + 0.5 - e.cy), fill = clamp(s / e.hit), a = shine(s, e, 0.1);
+    for (let x = 0; x < 8; x++) for (let y = 0; y < 8; y++) {
+      const d = far(x, y);
+      if (d < 0.5) continue;
+      const near = clamp((d - 10 * (1 - fill) ) / 1.6), wave = Math.exp(-(((d - (s - e.hit) * 9) / 1.3) ** 2)), lit = s < e.hit ? near * 0.6 : wave * 0.95 + 0.12;
+      o.fillStyle = `rgba(${s < e.hit ? e.hot : e.core},${clamp(lit) * a})`;
+      o.fillRect(x, y, 1, 1);
+    }
+    for (const [bx, by, bz] of e.bits.slice(0, e.slow ? 20 : 60)) {
+      const q = (bz + s * 0.9) % 1, at = bx * TAU + s * 1.5, r = s < e.hit ? 6 * (1 - q) + 0.5 : 0.5 + (s - e.hit) * (4 + by * 7);
+      const big = 0.08 + by * 0.16, x = e.cx + Math.cos(at) * r, y = e.cy + Math.sin(at) * r, fade = a * (s < e.hit ? q : clamp(1 - (s - e.hit) / 1.1));
+      dot(o, x, y, big * 1.9, e.hot, fade * 0.25); dot(o, x, y, big, e.core, fade * 0.75);
+    }
+    const out = (s - e.hit) / 0.8;
+    if (out > 0 && out < 1) for (const k of [1, 0.7]) ring(o, e.cx, e.cy, 0.5 + 8 * k * ease(out), k < 1 ? e.hot : e.core, 1 - out, 0.5 * (1 - out) + 0.03);
   },
   // Stars in orbit
   orbit(o, s, e) {
@@ -554,6 +586,9 @@ export const THEMES = {
   double: { name: 'DOUBLE CHECK', hot: '255,235,70', core: '255,255,235', fill: ['#fff06a', '#d0a800'], tint: tint('#fff7b0', '#8d8a58', '#3c4250', '#141824'), badge: '#c79a00', edge: '#6b5200', plume: 40, bolts: 12, camera: 'wide' },
   under: { name: 'UNDERPROMOTION', hot: '255,95,190', core: '215,255,245', fill: ['#ff7ac8', '#b0268a'], tint: tint('#ffd6f0', '#a8568e', '#472a5e', '#170f2c'), badge: '#d63c9c', text: '#fff0fa', edge: '#7a0b56', plume: 30, bolts: 0, camera: 'roll' },
   passant: { name: 'EN PASSANT', hot: '165,255,60', core: '245,255,220', fill: ['#b4f04a', '#4f8f12'], tint: tint('#e4ffb8', '#7fa64e', '#34501f', '#0d160a'), badge: '#5f9c14', text: '#fbfff0', edge: '#2c5200', plume: 110, bolts: 6, camera: 'rise' },
+  ascend: { name: 'CORONATION', hot: '255,205,90', core: '255,248,222', fill: ['#ffe08a', '#c98f14'], tint: tint('#fff0c0', '#a08040', '#4d3a18', '#171008'), badge: '#c98f14', edge: '#6e4800', plume: 60, bolts: 0, camera: 'push' },
+  standoff: { name: 'STANDOFF', hot: '255,150,60', core: '255,238,205', fill: ['#ffb04a', '#a84a10'], tint: tint('#ffe0b0', '#a5683a', '#4e2812', '#180a05'), badge: '#c25a12', edge: '#5e2000', plume: 30, bolts: 0, camera: 'wide' },
+  soul: { name: 'SOUL TAKEN', hot: '150,205,255', core: '245,250,255', fill: ['#d6e6ff', '#7aa0d8'], tint: tint('#f2f7ff', '#93a7c4', '#5f7190', '#3a465c'), badge: '#5c86c4', text: '#f6faff', edge: '#1d3a6b', plume: 20, bolts: 0 },
   great: { name: 'GREAT MOVE', bolts: 0 },
   fork: { name: 'FORK', hot: '60,225,190', core: '225,255,245', fill: ['#36d6b0', '#128a72'], tint: tint('#dcfff5', '#8accb8', '#5b9a8b', '#456f68'), badge: '#139a7e', edge: '#06503f', plume: 40, bolts: 0 },
   promotion: { name: 'PROMOTED', hot: '255,215,110', core: '255,250,220', fill: ['#ffe08a', '#d9a02c'], tint: tint('#fffbe2', '#d8bf84', '#a08a58', '#7a6844'), badge: '#c98f14', edge: '#6e4800', plume: 0, bolts: 0 },
@@ -587,9 +622,14 @@ const MORE = {
   great: [hue(250, { name: 'CALCULATED', sign: 'glyph' }), hue(158, { name: 'PRECISE', sign: 'orbit' }), hue(45, { name: 'FLAWLESS', sign: 'wings' }), hue(345, { name: 'DOMINANT', sign: 'tiles' })],
   fork: [hue(285, { name: 'SPLIT', sign: 'blades' }), hue(36, { name: 'TWO AT ONCE', sign: 'jaws' })],
   promotion: [hue(205, { name: 'ASCENDED', sign: 'wings' }), hue(300, { name: 'REBORN', sign: 'glyph' })],
+  // (the rare ones keep their own scene or sign, in other colours)
+  ascend: [hue(325, { name: 'LONG LIVE THE QUEEN', deep: true, camera: 'push' }), hue(205, { name: 'CROWNED', deep: true, camera: 'push' })],
+  standoff: [hue(14, { name: 'HIGH NOON', deep: true, camera: 'wide' }), hue(42, { name: 'EYE TO EYE', deep: true, camera: 'wide' })],
+  soul: [hue(275, { name: 'GONE TO A BETTER PLACE' }), hue(160, { name: 'REST IN PEACE' })],
   // (en passant keeps its own sign, whatever its colours: it's too rare to miss)
   passant: [hue(352, { name: 'HOLY HELL', deep: true, plume: 110, bolts: 6, camera: 'rise' }), hue(188, { name: 'GHOSTED', deep: true, plume: 110, bolts: 6, camera: 'rise' })],
-  brilliant: [hue(285, { name: 'GENIUS', sign: 'glyph', deep: true, first: THEMES.brilliant.first, plume: 90, camera: 'roll' }), hue(155, { name: 'MASTERPIECE', sign: 'dragon', deep: true, first: THEMES.brilliant.first, plume: 60, camera: 'slow' })],
+  brilliant: [hue(285, { name: 'GENIUS', sign: 'glyph', deep: true, first: THEMES.brilliant.first, plume: 90, camera: 'roll' }), hue(155, { name: 'MASTERPIECE', sign: 'dragon', deep: true, first: THEMES.brilliant.first, plume: 60, camera: 'slow' }),
+    hue(178, { name: 'OVERCHARGED', sign: 'charge', deep: true, plume: 90, camera: 'push' }), hue(24, { name: 'UNSTOPPABLE', sign: 'charge', deep: true, plume: 90, camera: 'wide' })],
   bold: [hue(128, { name: 'UNHINGED', sign: 'dragon', deep: true, camera: 'roll' }), hue(350, { name: 'NO FEAR', sign: 'tiles', deep: true, plume: 90, camera: 'push' })],
   clutch: [hue(45, { name: 'TIME STOPS', sign: 'glyph', deep: true, camera: 'slow' }), hue(215, { name: 'UNSHAKEN', sign: 'wings', deep: true, camera: 'push' })],
   royal: [hue(222, { name: 'ROYAL TRAP', sign: 'cage', deep: true, camera: 'wide' }), hue(350, { name: 'REGICIDE', sign: 'blades', deep: true, camera: 'wide' })],

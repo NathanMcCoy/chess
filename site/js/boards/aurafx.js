@@ -18,6 +18,7 @@
 // The board underneath is never changed, so a move can arrive meanwhile. While the camera has moved,
 // squares aren't where they look: a press on the board then just ends the animation.
 import { behind, lookOf, sign } from './aurasigns.js';
+import { SCENES } from './aurascenes.js';
 
 const PIECE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 // ms: how long; hot, core: the light's colours; fill: the square's (first: before a gold one ignites)
@@ -28,7 +29,7 @@ const LOOK = {
   best: { ms: 800, hot: '140,225,90', core: '235,255,215', fill: ['#8fd14f', '#5fa32c'], sparks: 16, plume: 0, bolts: 0, small: true },
   book: { ms: 750, hot: '214,170,115', core: '255,240,215', fill: ['#c79a66', '#9a6f42'], sparks: 0, plume: 0, bolts: 0, small: true },
 };
-const AURA = { mate: 80000, brilliant: 8000, bold: 5000, clutch: 6000, royal: 9000, double: 7000, under: 10000, great: 2000, fork: 1500, promotion: 1200, passant: 50000, wins: 1000, threat: 800, check: 700 };
+const AURA = { mate: 80000, brilliant: 8000, bold: 5000, clutch: 6000, royal: 9000, double: 7000, under: 10000, great: 2000, fork: 1500, promotion: 1200, passant: 50000, ascend: 25000, standoff: 15000, soul: 9000, wins: 1000, threat: 800, check: 700 };
 const CALM_MS = 1500;                          // with reduced motion: the light only
 const IGNITE = 0.45;                           // gold: when the square catches fire (seconds)
 const LAND = 0.7, CHAINS = [1.05, 1.18, 1.31, 1.44], CRACK = 1.95, SHATTER = 2.65;   // mate
@@ -49,6 +50,12 @@ export function auraFx(stage) {
   layer.hidden = tint.hidden = true;
   cam.append(tint, layer);   // the tint on its own: it multiplies the board under it, which it couldn't from inside the layer
 
+  // Over the board and its camera: a scene (aurascenes.js)
+  const screen = make('aura-scene', 'canvas');
+  screen.setAttribute('aria-hidden', 'true');
+  screen.hidden = true;
+  stage.append(screen);
+
   // Over the whole page, never in the way of a press: sparks and rings, and the aura earned
   const page = make('aura-page'), sky = make('aura-sky', 'canvas'), earned = make('aura-earned');
   page.setAttribute('aria-hidden', 'true');
@@ -66,6 +73,26 @@ export function auraFx(stage) {
     x.fillStyle = f;
     x.fillRect(0, 0, 64, 64);
     return (puffs[rgb] = c);
+  }
+
+  // The pieces' own pictures, for drawing on a canvas: as they are, or (rgb) their outline filled with a colour
+  const photos = {}, painted = {};
+  for (const type of 'pnbrq') for (const color of 'wb') {
+    const p = document.createElement('piece'), img = new Image();
+    p.className = `${color === 'w' ? 'white' : 'black'} ${PIECE[type]}`;
+    pieces.append(p);
+    img.src = getComputedStyle(p).backgroundImage.slice(5, -2);
+    p.remove();
+    photos[color + type] = img;
+  }
+  function art(type, color, rgb = '') {
+    const key = color + type + rgb, img = photos[color + type];
+    if (painted[key] || !img.complete || !img.naturalWidth) return painted[key] || null;
+    const c = make('', 'canvas'), x = c.getContext('2d');
+    c.width = c.height = 720;
+    x.drawImage(img, 0, 0, 720, 720);
+    if (rgb) { x.globalCompositeOperation = 'source-in'; x.fillStyle = `rgb(${rgb})`; x.fillRect(0, 0, 720, 720); }
+    return (painted[key] = c);
   }
 
   let slow = false;    // this device can't keep up with the full drawing: a lighter one from then on
@@ -97,7 +124,7 @@ export function auraFx(stage) {
     clearTimeout(n.timer);
     cancelAnimationFrame(n.frame);
     for (const a of n.moves) a.cancel();
-    layer.hidden = tint.hidden = page.hidden = true;
+    layer.hidden = tint.hidden = page.hidden = screen.hidden = true;
     stage.classList.remove('on');
     delete stage.dataset.aura;
     n.done();
@@ -119,6 +146,7 @@ export function auraFx(stage) {
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const look = { ...LOOK[what.style], ...lookOf(what) }, { small = false } = look;
     if (calm || small) camera = false;
+    const scene = camera ? SCENES[what.kind] : null;
     const mate = what.style === 'mate' && !calm, gold = what.style === 'gold', passing = what.kind === 'passant' && !calm;
     // A square's column and row on screen, 0 to 7
     const at = sq => { const f = sq.charCodeAt(0) - 97, r = Number(sq[1]) - 1; return orientation === 'b' ? [7 - f, r] : [f, 7 - r]; };
@@ -288,7 +316,7 @@ export function auraFx(stage) {
       const aside = what.style !== 'mate' && (marked.length || ['wide', 'roll', 'rise'].includes(look.camera)) ? 0.13 : 0;   // clear of what the move is about
       earned.style.left = `${box.left + box.width / 2}px`;
       const font = Math.min(box.width / 8.6, 76) * Math.min(1.16, 0.8 + 0.2 * power), high = font * 1.1;   // high: half its height, tilt and all
-      earned.style.top = `${clamp(box.top + box.height * (row > 4 !== (what.style === 'mate') ? 0.17 - aside : 0.83 + aside), high, Math.max(high, innerHeight - high))}px`;
+      earned.style.top = `${clamp(box.top + box.height * (scene ? 0.95 : row > 4 !== (what.style === 'mate') ? 0.17 - aside : 0.83 + aside), high, Math.max(high, innerHeight - high))}px`;
       earned.style.fontSize = `${font}px`;
       const put = 'translate(-50%,-50%) rotate(-5deg) ';
       run(earned, [{ opacity: 0, transform: `${put}scale(5)` }, { opacity: 0, transform: `${put}scale(5)`, offset: t(slam) }, { opacity: 1, transform: `${put}scale(0.9)`, offset: t(slam + 0.14) },
@@ -306,7 +334,7 @@ export function auraFx(stage) {
       for (const b of thrown) {
         const age = s - b.when;
         if (age < 0) continue;
-        if (!b.from) { const h = (b.when === SHATTER && mate ? pieces.querySelector('.target') : hero).getBoundingClientRect(); b.from = [h.left + h.width / 2, h.top + h.height / 2]; }
+        if (!b.from) { const h = (scene ? stage : b.when === SHATTER && mate ? pieces.querySelector('.target') : hero).getBoundingClientRect(); b.from = [h.left + h.width / 2, h.top + h.height / 2]; }
         const [x, y] = b.from, p = age / 0.9, drag = (1 - Math.exp(-2.6 * age)) / 2.6, slow = Math.exp(-2.6 * age);
         if (p < 1) for (const [reach, thick] of [[1, 14], [0.72, 7], [0.45, 4]]) {
           c.strokeStyle = `rgba(${look.hot},${(1 - p) * 0.55})`;
@@ -355,7 +383,17 @@ export function auraFx(stage) {
     const rings = mate ? [[LAND, 2.6], [LAND + 0.12, 1.8]] : gold ? [[0.1, 1.6], [IGNITE + 0.3, 2.4], [IGNITE + 1, 1.8]] : small ? [[0.05, 0.7]] : [[0.05, 2.6], [0.2, 1.8]];
     // For the sign (aurasigns.js)
     const signs = { cx, cy, fx: fromCol + 0.5, fy: fromRow + 0.5, king: at(what.king).map(v => v + 0.5), targets: lit.map(([c, r]) => [c + 0.5, r + 0.5]),
-      bits: Array.from({ length: 200 }, () => [Math.random(), Math.random(), Math.random()]), hot: look.hot, core: look.core };
+      bits: Array.from({ length: 200 }, () => [Math.random(), Math.random(), Math.random()]), hot: look.hot, core: look.core, color: what.color, piece: what.piece, art };
+    if (scene) { screen.width = screen.height = Math.min(slow ? 700 : 1400, Math.round(size * Math.min(2, devicePixelRatio || 1))); screen.hidden = false; }
+    const sc = scene && screen.getContext('2d');
+    function drawScene(s) {
+      const k = screen.width / 8;
+      sc.setTransform(k, 0, 0, k, 0, 0);
+      sc.clearRect(0, 0, 8, 8);
+      sc.save();
+      scene(sc, s, { ...signs, slow });
+      sc.restore();
+    }
     const chained = mate && what.end === 'chains', cracked = chained || (mate && ['beam', 'smite'].includes(what.end));
     let frames = 0;
 
@@ -437,6 +475,11 @@ export function auraFx(stage) {
         every = 4;
         px = Math.min(px, 900);
         canvas.width = canvas.height = over.width = over.height = px;
+        if (scene) screen.width = screen.height = Math.min(700, screen.width);
+      }
+      if (scene) {
+        drawScene(s);
+        if (s > 0.3 && s < 2.3) { drawPage(s); now.frame = requestAnimationFrame(draw); return; }   // (the board is out of sight)
       }
       const k = px / wide;
       g.setTransform(k, 0, 0, k, PAD * k, PAD * k);

@@ -1527,12 +1527,34 @@ async function auraFlow(page, who, { touch }) {
   await settled();
   check(who, (await shown()) === 'passant' && await page.locator('.aura-page').isHidden() && (await moving()) === 'none', 'and leaves nothing behind', await shown());
 
+  // A queen won, and a pawn made a queen: the rare ones, judged by the real Stockfish, each once a game
+  await open(['e2e4', 'd7d5', 'e4d5', 'd8d5', 'b1c3', 'h7h6']);
+  await move(page, 'c3', 'd5', touch);
+  await playing('soul');
+  await settled();
+  check(who, (await shown()) === 'soul', 'a queen won sends her ghost off the board', await shown());
+  const pawnHome = ['a2a4', 'b7b5', 'a4b5', 'a7a6', 'b5a6', 'c8b7', 'a6b7', 'h7h6'];
+  await open(pawnHome);
+  await move(page, 'b7', 'a8', touch);
+  await page.locator('#promotion button').first().click();
+  await playing('ascend');
+  check(who, await page.locator('.aura-scene').isVisible(), 'a pawn made a queen cuts away to her coronation');
+  await settled();
+  check(who, (await shown()) === 'ascend' && await page.locator('.aura-scene').isHidden() && await page.locator('.aura-page').isHidden() && (await moving()) === 'none', 'and the board comes back as it was', await shown());
+
   // Less motion asked for: the light, but no camera
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(['f2f3', 'e7e5', 'g2g4']);
   await move(page, 'd8', 'h4', touch);
   await playing('mate');
   check(who, (await moving()) === 'none', 'with reduced motion the camera stays still', await moving());
+  await open(pawnHome);
+  await move(page, 'b7', 'a8', touch);
+  await page.locator('#promotion button').first().click();
+  await page.waitForFunction(() => chessAura.length);
+  check(who, (await shown()) !== 'ascend' && await page.locator('.aura-scene').isHidden(), 'nor does a scene cover the board', await shown());
+  await open(['f2f3', 'e7e5', 'g2g4']);
+  await move(page, 'd8', 'h4', touch);
   await page.locator('#gameover:not([hidden])').waitFor();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
