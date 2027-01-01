@@ -179,7 +179,8 @@ export function auraFilm(stage, { measure = () => {} } = {}) {
       const run = (1 - Math.exp(-5 * age)) / 5;
       for (const [a, v, r] of spray) { o.beginPath(); o.arc(x + Math.cos(a) * (0.4 + v * run), y + Math.sin(a) * (0.4 + v * run), r, 0, TAU); o.fill(); }
     });
-    if (m.takes) shatter(at(m.takes), m.color === 'w' ? '#1d1a18' : '#f4efe6', color, force);
+    // (a pawn taken en passant is cut in two by aurafx.js instead)
+    if (m.takes && !(m.size === 'gold' && m.takes !== m.to)) shatter(at(m.takes), m.color === 'w' ? '#1d1a18' : '#f4efe6', color, force);
     if (m.king) for (const sq of m.check || []) threat(at(sq), at(m.king), sq);
   }
 

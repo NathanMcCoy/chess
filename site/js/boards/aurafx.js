@@ -17,7 +17,7 @@
 // once, pause(on) holds it.
 // The board underneath is never changed, so a move can arrive meanwhile. While the camera has moved,
 // squares aren't where they look: a press on the board then just ends the animation.
-import { lookOf, sign } from './aurasigns.js';
+import { behind, lookOf, sign } from './aurasigns.js';
 
 const PIECE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 // ms: how long; hot, core: the light's colours; fill: the square's (first: before a gold one ignites)
@@ -28,10 +28,11 @@ const LOOK = {
   best: { ms: 800, hot: '140,225,90', core: '235,255,215', fill: ['#8fd14f', '#5fa32c'], sparks: 16, plume: 0, bolts: 0, small: true },
   book: { ms: 750, hot: '214,170,115', core: '255,240,215', fill: ['#c79a66', '#9a6f42'], sparks: 0, plume: 0, bolts: 0, small: true },
 };
-const AURA = { mate: 80000, brilliant: 8000, bold: 5000, clutch: 6000, royal: 9000, double: 7000, under: 10000, great: 2000, fork: 1500, promotion: 1200, passant: 1000, wins: 1000, threat: 800, check: 700 };
+const AURA = { mate: 80000, brilliant: 8000, bold: 5000, clutch: 6000, royal: 9000, double: 7000, under: 10000, great: 2000, fork: 1500, promotion: 1200, passant: 50000, wins: 1000, threat: 800, check: 700 };
 const CALM_MS = 1500;                          // with reduced motion: the light only
 const IGNITE = 0.45;                           // gold: when the square catches fire (seconds)
 const LAND = 0.7, CHAINS = [1.05, 1.18, 1.31, 1.44], CRACK = 1.95, SHATTER = 2.65;   // mate
+const CUT = 0.75, BURST = 1.45;                // en passant: the pawn it takes
 const CORNERS = [[-1, -0.75], [1, -0.7], [-1, 0.75], [1, 0.85]];   // where the chains come from
 const PAD = 2;                                 // the canvases reach this many squares past the board
 const ease = p => 1 - (1 - clamp(p, 0, 1)) ** 3;
@@ -118,7 +119,7 @@ export function auraFx(stage) {
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const look = { ...LOOK[what.style], ...lookOf(what) }, { small = false } = look;
     if (calm || small) camera = false;
-    const mate = what.style === 'mate' && !calm, gold = what.style === 'gold';
+    const mate = what.style === 'mate' && !calm, gold = what.style === 'gold', passing = what.kind === 'passant' && !calm;
     // A square's column and row on screen, 0 to 7
     const at = sq => { const f = sq.charCodeAt(0) - 97, r = Number(sq[1]) - 1; return orientation === 'b' ? [7 - f, r] : [f, 7 - r]; };
     const [col, row] = at(what.to);
@@ -189,6 +190,18 @@ export function auraFx(stage) {
       else if (what.end === 'dust') goes(king, 'rotate(0deg)', 'translate(30%, 22%) rotate(90deg)', CRACK - 0.2, SHATTER - 0.05);
       else goes(king, 'none', 'none', CRACK, SHATTER);
     } else if (!calm) {
+      if (passing) {
+        // The pawn it went past, back for a moment: it shivers, is cut in two along the sign's line, and bursts
+        const gone = what.to[0] + what.from[1], lean = Math.sign(cx - fromCol - 0.5), them = what.color === 'w' ? 'b' : 'w';
+        for (const side of [-1, 1]) {
+          const half = copy(gone, 'p', them, 'victim'), apart = far => `translate(${side * lean * far * 0.55}%, ${side * far}%) rotate(${side * lean * far * 0.7}deg)`;
+          half.style.clipPath = (side < 0) === (lean > 0) ? (lean > 0 ? 'polygon(0 0, 100% 0, 100% 14%, 0 86%)' : 'polygon(0 14%, 100% 86%, 100% 100%, 0 100%)') : (lean > 0 ? 'polygon(0 86%, 100% 14%, 100% 100%, 0 100%)' : 'polygon(0 0, 100% 0, 100% 86%, 0 14%)');
+          hero.before(half);
+          run(half, [{ opacity: 1, transform: 'none' }, ...Array.from({ length: 10 }, (_, i) => ({ opacity: 1, transform: `translate(${(i % 2 ? 1 : -1) * (1 + i * 0.35)}%, 0)`, offset: t(0.25 + i * 0.045) })),
+            { opacity: 1, transform: 'none', offset: t(CUT), easing: 'cubic-bezier(.1,.8,.3,1)' }, { opacity: 1, transform: apart(20), offset: t(CUT + 0.25) }, { opacity: 1, transform: apart(27), offset: t(BURST) },
+            { opacity: 0, transform: apart(90), offset: t(BURST + 0.16) }, { opacity: 0, transform: apart(90) }]);
+        }
+      }
       const beat = gold ? [[IGNITE + 0.3, 1.5], [IGNITE + 1, 1.45]] : [];
       run(hero, [{ transform: 'scale(1)' }, { transform: `scale(${small ? 1.12 : 1.3})`, offset: t(0.1) }, { transform: 'scale(1.05)', offset: t(0.25) },
         ...beat.flatMap(([when, big]) => [{ transform: 'scale(1.08)', offset: t(when - 0.05) }, { transform: `scale(${big})`, offset: t(when) }, { transform: 'scale(1.1)', offset: t(when + 0.25) }]),
@@ -202,12 +215,17 @@ export function auraFx(stage) {
       const jolt = (x, y, z, tilt, when, size) => [[size, -size], [-size, size * 0.6], [size * 0.4, size * 0.3]].map(([dx, dy], i) => ({ ...pose(x, y, z, tilt, dx, dy), offset: t(when + i * 0.04) }));
       const back = 'cubic-bezier(.6,0,.3,1)', push = 'cubic-bezier(.2,.9,.25,1)';
       // Everything the move is about, in view together: the middle of it, and how close that lets the camera
-      const seen = [[cx, cy], ...marked.map(m => at(m.square)).concat(what.kind === 'double' ? [at(what.king)] : []).map(([c, r]) => [c + 0.5, r + 0.5])];
+      const seen = [[cx, cy], ...marked.map(m => at(m.square)).concat(what.kind === 'double' ? [at(what.king)] : passing ? [[col, fromRow]] : []).map(([c, r]) => [c + 0.5, r + 0.5])];
       const span = i => [Math.min(...seen.map(p => p[i])), Math.max(...seen.map(p => p[i]))], [x0, x1] = span(0), [y0, y1] = span(1);
       const wx = (x0 + x1) / 2, wy = (y0 + y1) / 2, wz = clamp(8 / (Math.max(x1 - x0, y1 - y0) + 2.5), 1.12, 2.4);
       if (gold && look.camera === 'wide') {
         run(cam, [{ ...first, easing: push }, ...jolt(cx, cy, 1.5, 4, 0.12, 2.5), { ...pose(cx, cy, 1.6, 3), offset: t(IGNITE), easing: push },
           ...jolt(wx, wy, wz, -6, IGNITE + 0.3, 5), { ...pose(wx, wy, wz * 1.05, 2), offset: t(IGNITE + 0.95) }, ...jolt(wx, wy, wz * 1.1, 6, IGNITE + 1, 5), { ...pose(wx, wy, wz * 1.05, 9), offset: outAt, easing: back }, home]);
+      } else if (gold && look.camera === 'rise') {
+        // In on the cut, then back and up as something far bigger stands behind the piece
+        run(cam, [{ ...first, easing: push }, ...jolt(wx, wy, 1.7, 4, 0.12, 2.5), { ...pose(wx, wy, 2.1, -4), offset: t(CUT - 0.1), easing: 'ease-in' },
+          ...jolt(wx, wy, 2.3, 7, CUT, 6), { ...pose(wx, wy, 2.45, -6), offset: t(BURST - 0.03) }, ...jolt(wx, wy, 1.7, 5, BURST, 8),
+          { ...pose(cx, cy - 1.4, 1.35, 0), offset: t(BURST + 0.4), easing: 'linear' }, { ...pose(cx, cy - 1.4, 1.45, -4), offset: outAt, easing: back }, home]);
       } else if (gold && look.camera === 'slow') {
         // Holding its breath, then the jolt as the ice breaks
         run(cam, [{ ...first, easing: 'ease-out' }, { ...pose(cx, cy, 1.5, 0), offset: t(0.3), easing: 'linear' }, { ...pose(cx, cy, 2.3, -5), offset: t(IGNITE + 0.98) },
@@ -267,7 +285,7 @@ export function auraFx(stage) {
       earned.style.color = look.text || '';
       earned.style.webkitTextStrokeColor = look.edge || '';
       earned.style.textShadow = look.edge ? `0 0 0.15em rgb(${look.hot}), 0 0 0.5em rgb(${look.hot}), 0 0.06em 0 ${look.edge}` : '';
-      const aside = what.style !== 'mate' && (marked.length || look.camera === 'wide' || look.camera === 'roll') ? 0.13 : 0;   // clear of what the move is about
+      const aside = what.style !== 'mate' && (marked.length || ['wide', 'roll', 'rise'].includes(look.camera)) ? 0.13 : 0;   // clear of what the move is about
       earned.style.left = `${box.left + box.width / 2}px`;
       const font = Math.min(box.width / 8.6, 76) * Math.min(1.16, 0.8 + 0.2 * power), high = font * 1.1;   // high: half its height, tilt and all
       earned.style.top = `${clamp(box.top + box.height * (row > 4 !== (what.style === 'mate') ? 0.17 - aside : 0.83 + aside), high, Math.max(high, innerHeight - high))}px`;
@@ -530,6 +548,7 @@ export function auraFx(stage) {
       }
       g.globalCompositeOperation = 'source-over';
       if (!calm && what.end === 'void') sign(g, s, what, { ...signs, slow });   // behind the king, who falls into it
+      if (!calm && !small) behind(g, s, what, signs);
       drawOver(s, k);
       drawPage(s);
       now.frame = requestAnimationFrame(draw);

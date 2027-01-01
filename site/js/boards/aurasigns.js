@@ -55,6 +55,20 @@ function crown(o, x, y, size, a) {
   o.restore();
 }
 
+// A pawn's outline, size squares tall, standing around (x, y)
+function pawn(o, x, y, size, fill, edge, wide = 0.03) {
+  o.save();
+  o.translate(x, y); o.scale(size, size);
+  o.beginPath();
+  o.moveTo(-0.3, 0.4); o.lineTo(0.3, 0.4); o.quadraticCurveTo(0.27, 0.12, 0.1, 0); o.lineTo(0.18, -0.06); o.lineTo(0.1, -0.1);
+  o.arc(0, -0.24, 0.17, 0.9, Math.PI - 0.9, true);
+  o.lineTo(-0.18, -0.06); o.lineTo(-0.1, 0); o.quadraticCurveTo(-0.27, 0.12, -0.3, 0.4);
+  o.closePath();
+  o.fillStyle = fill; o.fill();
+  o.strokeStyle = edge; o.lineWidth = wide; o.lineJoin = 'round'; o.stroke();
+  o.restore();
+}
+
 const SIGNS = {
   // The one good move: a sunburst turning behind it
   great(o, s, e) {
@@ -93,15 +107,6 @@ const SIGNS = {
       dot(o, e.cx + (x - 0.5) * 1.5, e.cy + 1 - p * 6, 0.02 + z * 0.04, e.core, a * (1 - p));
     }
     crown(o, e.cx, e.cy - 0.75 - 0.5 * (1 - ease((s - 0.3) / 0.3)), 0.7, clamp((s - 0.3) / 0.15) * a);
-  },
-  // En passant: a blade through the square of the pawn it takes
-  passant(o, s, e) {
-    const y = e.fy, p = ease((s - 0.18) / 0.14), a = clamp((1.1 - s) / 0.6);
-    if (p > 0) ray(o, path([e.cx - 1.5, y + 1.1], [e.cx + 1.5, y - 1.1], p, 0, e.bits), e.hot, e.core, a, 0.13);
-    for (const [i, [x, z, v]] of e.bits.slice(0, 30).entries()) {
-      const age = s - 0.3;
-      if (age > 0) dot(o, e.cx + (x - 0.5) + (i % 2 ? 1 : -1) * age * (0.6 + v * 1.8), y + (z - 0.5) * 0.7 + age * age * 1.6, 0.05 * v + 0.02, e.hot, clamp(1 - age));
-    }
   },
   // A piece won for nothing: it bursts into coins
   wins(o, s, e) {
@@ -205,7 +210,84 @@ const SIGNS = {
       dot(o, e.cx + Math.cos(at) * r, e.cy + Math.sin(at) * r * 0.9, 0.02 + z * 0.055, i % 4 ? e.hot : e.core, a * (1.1 - x * 0.7));
     }
   },
+  // En passant: it slips past in a trail of ghosts, the other pawn and the board behind it are cut open, a storm
+  // of cuts, one last cross, and a giant crowned pawn stands up behind the one that did it. (The pawn in
+  // two halves is aurafx.js's, along the same line)
+  passant(o, s, e) {
+    const x = e.cx, y = e.fy, lean = Math.sign(e.cx - e.fx) || 1, at = -0.62 * lean, c = Math.cos(at), d = Math.sin(at);
+    const line = (from, to, angle = at) => [[x + Math.cos(angle) * from, y + Math.sin(angle) * from], [x + Math.cos(angle) * to, y + Math.sin(angle) * to]];
+    // The ghosts, each a little later than the last
+    for (let i = 0; i < 6; i++) {
+      const p = i / 6, a = clamp((s - i * 0.035) / 0.05) * clamp((0.85 - s + i * 0.05) / 0.35);
+      if (a > 0) pawn(o, e.fx + (e.cx - e.fx) * p, e.fy + (e.cy - e.fy) * p, 1, `rgba(${e.hot},${a * (0.2 + p * 0.25)})`, `rgba(${e.core},${a * 0.8})`);
+    }
+    // Where the cut will be: a thread of light, drawn tight
+    const aim = ease((s - 0.25) / 0.45);
+    if (aim > 0 && s < 0.75) ray(o, line(-7 * aim, 7 * aim), e.hot, e.core, 0.35 + 0.5 * aim, 0.035);
+    // The cut, and the dark behind the board showing through it
+    const open = ease((s - 0.75) / 0.18) * (1 - ease((s - 2.15) / 0.4)), wide = (0.2 + 0.12 * ease((s - 1.45) / 0.15)) * open;
+    if (wide > 0.003) {
+      const edge = side => Array.from({ length: 25 }, (_, i) => {
+        const q = i / 12 - 1, off = side * wide * (1 - q * q) * (0.65 + 0.7 * e.bits[i + (side > 0 ? 30 : 0)][0]);
+        return [x + c * q * 9 - d * off, y + d * q * 9 + c * off];
+      });
+      const top = edge(-1), low = edge(1);
+      o.beginPath();
+      [...top, ...low.slice().reverse()].forEach(([px, py], i) => (i ? o.lineTo(px, py) : o.moveTo(px, py)));
+      o.closePath();
+      o.fillStyle = 'rgba(3,2,8,0.96)'; o.fill();
+      for (const side of [top, low]) ray(o, side, e.hot, e.core, open, 0.06);
+      for (const [bx, by, bz] of e.bits.slice(60, e.slow ? 75 : 120)) {   // what leaks out of it
+        const q = (by + s * (0.5 + bz)) % 1, along = (bx - 0.5) * 10;
+        dot(o, x + c * along + (bz - 0.5) * 0.5, y + d * along - q * 1.7, 0.02 + bz * 0.045, bz > 0.5 ? e.hot : e.core, open * (1 - q));
+      }
+    }
+    // The blade itself: a crescent of light flying down the line, its echoes after it
+    for (let i = e.slow ? 1 : 4; i >= 0; i--) {
+      const p = (s - 0.58 - i * 0.022) / 0.3;
+      if (p <= 0 || p >= 1) continue;
+      o.save();
+      o.translate(x + c * (p * 15 - 7.5) * lean, y + d * (p * 15 - 7.5) * lean); o.rotate(at + (lean < 0 ? Math.PI : 0));
+      o.beginPath(); o.moveTo(-1.1, -1.9); o.quadraticCurveTo(1.5, 0, -1.1, 1.9); o.quadraticCurveTo(0.45, 0, -1.1, -1.9); o.closePath();
+      o.fillStyle = `rgba(${i ? e.hot : e.core},${i ? 0.4 - i * 0.07 : 0.95})`; o.fill();
+      o.strokeStyle = `rgba(${e.hot},${0.8 - i * 0.15})`; o.lineWidth = 0.08; o.stroke();
+      o.restore();
+    }
+    // The storm: too quick to count
+    const cuts = e.slow ? 7 : 14;
+    for (let i = 0; i < cuts; i++) {
+      const age = s - 0.92 - (i / cuts) * 0.5, [bx, by, bz] = e.bits[130 + i];
+      if (age < 0 || age > 0.24) continue;
+      const angle = bx * Math.PI, far = 1.6 + by * 2.4, side = (bz - 0.5) * 0.9, [[x1, y1], [x2, y2]] = line(-far, far, angle), p = ease(age / 0.07);
+      ray(o, path([x1 - Math.sin(angle) * side, y1 + Math.cos(angle) * side], [x2 - Math.sin(angle) * side, y2 + Math.cos(angle) * side], p, 0, e.bits), e.hot, e.core, 1 - age / 0.24, 0.045);
+    }
+    // The last of it: a cross from edge to edge, and it's ash
+    const end = s - 1.45;
+    if (end <= 0) return;
+    for (const angle of [at, at + Math.PI / 2]) ray(o, line(-9 * ease(end / 0.1), 9 * ease(end / 0.1), angle), e.hot, e.core, clamp(1 - end / 0.55), 0.2 * clamp(1 - end / 0.7));
+    for (const [i, late] of [0, 0.12, 0.26].entries()) { const q = (end - late) / 0.7; if (q > 0 && q < 1) ring(o, x, y, 0.3 + ease(q) * (2.2 + i * 1.3), i % 2 ? e.core : e.hot, 1 - q, 0.16 * (1 - q) + 0.02); }
+    for (const [bx, by, bz] of e.bits.slice(0, e.slow ? 40 : 120)) {
+      const a = bx * TAU, v = (0.6 + by * 4.2) * (1 - Math.exp(-3 * end)) / 1.6;
+      dot(o, x + Math.cos(a) * v, y + Math.sin(a) * v - end * end * (0.3 + bz), 0.025 + bz * 0.05, bz > 0.6 ? e.core : e.hot, clamp(1.15 - end - by * 0.3));
+    }
+  },
 };
+
+// What a sign puts behind the piece that moved (drawn under it, over the board). En passant: what was standing
+// behind that pawn all along
+export function behind(o, s, what, e) {
+  if (what.kind !== 'passant') return;
+  const since = s - 1.5, up = ease(since / 0.4), a = up * clamp((2.6 - s) / 0.3);
+  if (a <= 0) return;
+  const tall = (3.3 + 0.07 * Math.sin(s * 9)) * (0.5 + 0.5 * up), y = e.cy + 0.5 - 0.4 * tall, glow = o.createRadialGradient(e.cx, y, 0.2, e.cx, y, 3);
+  o.save();
+  glow.addColorStop(0, `rgba(${e.hot},${0.75 * a})`); glow.addColorStop(1, `rgba(${e.hot},0)`);
+  o.fillStyle = glow; o.fillRect(e.cx - 3, y - 3, 6, 6);
+  for (const [wide, rgb, clear] of [[0.09, e.hot, 0.35], [0.045, e.hot, 0.8], [0.016, e.core, 1]]) pawn(o, e.cx, y, tall, `rgba(5,3,12,${0.5 * a})`, `rgba(${rgb},${clear * a})`, wide);
+  for (const side of [-1, 1]) ray(o, [[e.cx + side * 0.03 * tall, y - 0.235 * tall], [e.cx + side * 0.095 * tall, y - 0.275 * tall]], e.hot, '255,255,255', a, 0.09);   // its eyes
+  crown(o, e.cx, y - 0.47 * tall - 1.2 * (1 - ease((since - 0.25) / 0.25)), 1.15, clamp((since - 0.25) / 0.1) * a);
+  o.restore();
+}
 
 // Signs any kind of move can wear, so the same kind twice running needn't look the same (LOOKS below)
 const shine = (s, e, inn = 0.15) => clamp(s / inn) * clamp((e.end - s) / 0.35);
@@ -462,7 +544,7 @@ export function sign(o, s, what, e, look = lookOf(what)) {
 
 const tint = (...c) => `radial-gradient(circle at var(--x) var(--y), ${c[0]}, ${c[1]} 26%, ${c[2]} 50%, ${c[3]} 82%)`;
 // name: over the aura earned. first: a gold one's colours before it ignites. camera: how a gold one's moves
-// ('push' in and swing; 'wide', to show what it attacks; 'slow'; 'roll', right round). text, edge: the
+// ('push' in and swing; 'wide', to show what it attacks; 'slow'; 'roll', right round; 'rise', back for what stands up behind it). text, edge: the
 // counter's. The rest as LOOK in aurafx.js, over which these go.
 export const THEMES = {
   brilliant: { name: 'BRILLIANT', first: ['60,235,205', '#2fe0c4', '#17b59c'], badge: '#17b59c', camera: 'push' },
@@ -471,10 +553,10 @@ export const THEMES = {
   royal: { name: 'ROYAL FORK', hot: '180,95,255', core: '245,225,255', fill: ['#b566ff', '#6a1fc2'], tint: tint('#ecd2ff', '#8a5fb8', '#46296e', '#1c0f33'), badge: '#8c3fe0', text: '#fbf2ff', edge: '#4a0d8c', plume: 70, bolts: 0, camera: 'wide' },
   double: { name: 'DOUBLE CHECK', hot: '255,235,70', core: '255,255,235', fill: ['#fff06a', '#d0a800'], tint: tint('#fff7b0', '#8d8a58', '#3c4250', '#141824'), badge: '#c79a00', edge: '#6b5200', plume: 40, bolts: 12, camera: 'wide' },
   under: { name: 'UNDERPROMOTION', hot: '255,95,190', core: '215,255,245', fill: ['#ff7ac8', '#b0268a'], tint: tint('#ffd6f0', '#a8568e', '#472a5e', '#170f2c'), badge: '#d63c9c', text: '#fff0fa', edge: '#7a0b56', plume: 30, bolts: 0, camera: 'roll' },
+  passant: { name: 'EN PASSANT', hot: '165,255,60', core: '245,255,220', fill: ['#b4f04a', '#4f8f12'], tint: tint('#e4ffb8', '#7fa64e', '#34501f', '#0d160a'), badge: '#5f9c14', text: '#fbfff0', edge: '#2c5200', plume: 110, bolts: 6, camera: 'rise' },
   great: { name: 'GREAT MOVE', bolts: 0 },
   fork: { name: 'FORK', hot: '60,225,190', core: '225,255,245', fill: ['#36d6b0', '#128a72'], tint: tint('#dcfff5', '#8accb8', '#5b9a8b', '#456f68'), badge: '#139a7e', edge: '#06503f', plume: 40, bolts: 0 },
   promotion: { name: 'PROMOTED', hot: '255,215,110', core: '255,250,220', fill: ['#ffe08a', '#d9a02c'], tint: tint('#fffbe2', '#d8bf84', '#a08a58', '#7a6844'), badge: '#c98f14', edge: '#6e4800', plume: 0, bolts: 0 },
-  passant: { name: 'EN PASSANT', hot: '170,240,90', core: '245,255,225', fill: ['#a8e05a', '#5e9a22'], tint: tint('#f2ffdc', '#aac786', '#7f9a62', '#5d7448'), badge: '#6a9e24', edge: '#33560a', plume: 25, bolts: 0 },
   wins: { name: 'FREE PIECE', hot: '80,220,120', core: '255,240,170', fill: ['#55d680', '#1f8f48'], tint: tint('#e6ffe9', '#93c9a0', '#669a74', '#4a7356'), badge: '#23964d', edge: '#0b4f25', plume: 0, bolts: 0 },
   threat: { name: 'LOCKED ON', hot: '255,150,50', core: '255,240,210', fill: ['#ffa040', '#c05f10'], tint: tint('#fff0dc', '#d0ab85', '#a07e60', '#785e4a'), badge: '#d4700f', edge: '#6e3200', plume: 25, bolts: 0 },
   check: { name: 'CHECK', hot: '255,85,100', core: '255,230,230', fill: ['#ff6b78', '#b82236'], tint: tint('#ffe6e8', '#d09a9f', '#9e6c74', '#744c55'), badge: '#c92a40', edge: '#6d0a1a', plume: 30, bolts: 2 },
@@ -505,7 +587,8 @@ const MORE = {
   great: [hue(250, { name: 'CALCULATED', sign: 'glyph' }), hue(158, { name: 'PRECISE', sign: 'orbit' }), hue(45, { name: 'FLAWLESS', sign: 'wings' }), hue(345, { name: 'DOMINANT', sign: 'tiles' })],
   fork: [hue(285, { name: 'SPLIT', sign: 'blades' }), hue(36, { name: 'TWO AT ONCE', sign: 'jaws' })],
   promotion: [hue(205, { name: 'ASCENDED', sign: 'wings' }), hue(300, { name: 'REBORN', sign: 'glyph' })],
-  passant: [hue(335, { name: 'IN PASSING', sign: 'petals' }), hue(182, { name: 'GHOSTED', sign: 'chevrons' })],
+  // (en passant keeps its own sign, whatever its colours: it's too rare to miss)
+  passant: [hue(352, { name: 'HOLY HELL', deep: true, plume: 110, bolts: 6, camera: 'rise' }), hue(188, { name: 'GHOSTED', deep: true, plume: 110, bolts: 6, camera: 'rise' })],
   brilliant: [hue(285, { name: 'GENIUS', sign: 'glyph', deep: true, first: THEMES.brilliant.first, plume: 90, camera: 'roll' }), hue(155, { name: 'MASTERPIECE', sign: 'dragon', deep: true, first: THEMES.brilliant.first, plume: 60, camera: 'slow' })],
   bold: [hue(128, { name: 'UNHINGED', sign: 'dragon', deep: true, camera: 'roll' }), hue(350, { name: 'NO FEAR', sign: 'tiles', deep: true, plume: 90, camera: 'push' })],
   clutch: [hue(45, { name: 'TIME STOPS', sign: 'glyph', deep: true, camera: 'slow' }), hue(215, { name: 'UNSHAKEN', sign: 'wings', deep: true, camera: 'push' })],

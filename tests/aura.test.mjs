@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { ending, judge, readBook, small, SHOWN, readOpenings, checkers, hype, peaks } from '../site/js/aura.js';
 import { pickShot } from '../site/js/boards/aurafilm.js';
 import { readFileSync } from 'node:fs';
-import { ENDINGS, LOOKS, lookOf, sign } from '../site/js/boards/aurasigns.js';
+import { ENDINGS, LOOKS, behind, lookOf, sign } from '../site/js/boards/aurasigns.js';
 import { variant } from '../site/js/variants/index.js';
 
 const chess = variant('chess');
@@ -64,13 +64,21 @@ test('a safe fork is cool, with what it attacks; a blundered one isn’t', () =>
   assert.equal(from(fen, 'd5c7', [900, 890], 0), null);
 });
 
-test('promotion, en passant and double check', () => {
+test('promotion and double check', () => {
   assert.equal(from('8/P6k/8/8/8/8/8/K7 w - - 0 1', 'a7a8q', [900, 800], -900).kind, 'promotion');
-  assert.equal(last(['e2e4', 'a7a6', 'e4e5', 'd7d5', 'e5d6'], [60, 55], -60).kind, 'passant');
   assert.equal(from('4k3/8/8/8/4N3/8/8/K3R3 w - - 0 1', 'e4f6', [600, 590], -600).kind, 'double');
 });
 
-test('without Stockfish’s scores, only checkmate is judged', () => {
+test('en passant always gets the full treatment: good or bad, and without waiting for Stockfish', () => {
+  const line = ['e2e4', 'a7a6', 'e4e5', 'd7d5', 'e5d6'];
+  for (const v of [last(line), last(line, [60, 55], -60), last(line, [60, 55], 900)]) { assert.equal(v.kind, 'passant'); assert.equal(v.style, 'gold'); }
+  // Only en passant itself, though
+  assert.equal(last(['e2e4', 'a7a6', 'e4e5', 'd7d5', 'e5e6']), null, 'an ordinary pawn move beside one');
+  assert.ok(LOOKS.passant.every(l => !l.sign), 'its own sign in every look');
+  assert.ok(hype({ what: { kind: 'passant' }, takes: 'p' }) > hype({ what: { kind: 'brilliant' } }));
+});
+
+test('without Stockfish’s scores, only checkmate and en passant are judged', () => {
   assert.equal(last(['e2e4']), null);
 });
 
@@ -119,7 +127,7 @@ test('every big move has looks of its own: name, colours and sign', () => {
       if (['fill', 'stroke', 'fillRect'].includes(k)) drawn++;
       return { addColorStop(at) { assert.ok(at >= 0 && at <= 1); } };
     }), set: (t, k, v) => { t[k] = v; return true; } });
-    for (let s = 0; s < 4.4; s += 0.02) for (const slow of [false, true]) sign(o, s, what, { ...e, slow });
+    for (let s = 0; s < 4.4; s += 0.02) for (const slow of [false, true]) { sign(o, s, what, { ...e, slow }); behind(o, s, what, { ...e, slow }); }
     assert.ok(drawn > 20, `${what.end || lookOf(what).name} draws`);
     assert.equal(depth, 0);
   }

@@ -217,7 +217,14 @@ const SOUNDS = {
   'aura-under': (c, t) => notes(c, t + 0.2, [587, 659, 740, 880, 988, 1175, 1319, 1480], 0.12, { len: 0.6, gain: 0.045 }),
   'aura-fork': (c, t) => { for (const at of [0.37, 0.45]) knock(c, t + at, { pitch: 2.8, gain: 0.25, click: 1.8, len: 0.5 }); },
   'aura-promotion': (c, t) => notes(c, t + 0.1, [523, 659, 784, 1047, 1319], 0.07, { len: 0.7, gain: 0.05 }),
-  'aura-passant': (c, t) => { rush(c, t + 0.12, { len: 0.14, gain: 0.3 }); tone(c, t + 0.26, 3100, { len: 0.4, gain: 0.04 }); },
+  // It slips past; the thread drawn tight; the cut; the storm of cuts; the cross, and what stands up behind it
+  'aura-passant': (c, t) => {
+    rush(c, t, { len: 0.2, gain: 0.25 }); tone(c, t + 0.25, 1760, { len: 0.5, gain: 0.03 });
+    rush(c, t + 0.62, { len: 0.18, gain: 0.45 }); tone(c, t + 0.77, 3100, { len: 0.9, gain: 0.06 }); tone(c, t + 0.79, 4150, { len: 0.7, gain: 0.03 });
+    for (let i = 0; i < 9; i++) { rush(c, t + 0.92 + i * 0.055, { len: 0.06, gain: 0.16 }); tone(c, t + 0.94 + i * 0.055, 2500 + ((i * 433) % 1300), { len: 0.16, gain: 0.025 }); }
+    hit(c, t + 1.45, { from: 120, to: 24, len: 1.8, gain: 0.55 }); rush(c, t + 1.45, { len: 0.35, gain: 0.35 });
+    notes(c, t + 1.6, [294, 440, 587, 880, 1175], 0.045, { len: 1.1, gain: 0.06 });
+  },
   'aura-wins': (c, t) => { for (let i = 0; i < 9; i++) tone(c, t + 0.1 + i * 0.07, 2200 + ((i * 617) % 1300), { len: 0.22, gain: 0.03 }); },
   'aura-threat': (c, t) => { for (const at of [0.15, 0.3, 0.42]) tone(c, t + at, 1480, { len: 0.09, gain: 0.05 }); tone(c, t + 0.55, 1976, { len: 0.35, gain: 0.07 }); },
   'aura-check': (c, t) => notes(c, t + 0.28, [880, 830], 0.2, { len: 0.35, gain: 0.06 }),
