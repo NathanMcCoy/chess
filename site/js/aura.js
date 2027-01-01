@@ -10,6 +10,7 @@
 //   royal        a fork of king and queen
 //   double       double check;  under   a pawn made anything but a queen, when that's right
 //   passant      en passant: always, good move or not (it's that rare), so it's judged at once too
+//   ascend, standoff (and soul, a middling one): rare ones, see rare() below
 // middling (blue): five or more in most games (tuned on the site's own games, Dec 2026)
 //   great        the only good move, by a distance, when it isn't an obvious capture
 //   fork, promotion, wins (a piece, for nothing), threat (to a queen or rook), check
@@ -32,6 +33,9 @@ export const SHOWN = {
   clutch: { style: 'gold', badge: '!' },
   royal: { style: 'gold', badge: '!!' },
   under: { style: 'gold', badge: '!!' },
+  ascend: { style: 'gold', badge: '!!' },
+  standoff: { style: 'gold', badge: '!' },
+  soul: { style: 'blue', badge: '!' },
   promotion: { style: 'blue', badge: '!' },
   passant: { style: 'gold', badge: '!!' },
   wins: { style: 'blue', badge: '!' },
@@ -49,7 +53,7 @@ export const ending = ({ piece, from, to, king }) => {
 };
 // How exciting a move is to watch, 0 to 1: what the aura replay spends its song's best moments on.
 // what: its verdict (or null); takes: the piece it takes, if any; check: whether it gives check
-const HYPE = { mate: 1, passant: 0.95, royal: 0.92, brilliant: 0.92, under: 0.9, double: 0.82, clutch: 0.78, bold: 0.78, great: 0.55, promotion: 0.5, fork: 0.48, wins: 0.4, threat: 0.32, check: 0.32 };
+const HYPE = { mate: 1, passant: 0.95, royal: 0.92, brilliant: 0.92, under: 0.9, ascend: 0.9, standoff: 0.84, double: 0.82, clutch: 0.78, bold: 0.78, soul: 0.6, great: 0.55, promotion: 0.5, fork: 0.48, wins: 0.4, threat: 0.32, check: 0.32 };
 export const hype = ({ what = null, takes = null, check = false }) =>
   Math.min(1, Math.max(HYPE[what?.kind] || 0.04, 0.04 + (takes ? 0.03 * VALUE[takes] + 0.03 : 0) + (check ? 0.16 : 0)) + (HYPE[what?.kind] && what.kind !== 'mate' && takes ? 0.04 : 0));
 // In a game with nothing great in it, its best moments are still its best: raised so that they stand out
@@ -164,4 +168,32 @@ export function judge({ fen, uci, prev = null, before = null, after = null, inBo
     if (loss <= 1 && safe && game.inCheck() && !m.captured) return say('check');
   }
   return uci === before[0].pv?.[0] && legal > 2 ? say('best') : null;
+}
+
+// The rare ones, each at most once a game (the first time it comes up), and only on a move judged good anyway:
+//   ascend     a pawn becomes a queen
+//   standoff   a rook or queen stops right in front of the other side's (28% of the site's games have one)
+//   soul       a queen won by something less, not traded
+// What move number n (from 1) would be, if anything: { kind, square: the rival's }
+function rarity(line, states, n) {
+  const uci = line[n - 1], [from, to] = [uci.slice(0, 2), uci.slice(2, 4)], before = new Chess(states[n - 1]), { type, color } = before.get(from), taken = before.get(to);
+  if (uci[4] === 'q') return { kind: 'ascend' };
+  if (taken?.type === 'q' && type !== 'q' && !(n > 1 && line[n - 2].slice(2, 4) === to && new Chess(states[n - 2]).get(to)?.type === 'q')) return { kind: 'soul' };
+  if (taken || !'rq'.includes(type)) return null;
+  const after = new Chess(states[n]);
+  for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) {
+    if (type === 'r' && dx && dy) continue;
+    const square = String.fromCharCode(to.charCodeAt(0) + dx) + (Number(to[1]) + dy), there = /^[a-h][1-8]$/.test(square) && after.get(square);
+    if (there && there.type === type && there.color !== color) return { kind: 'standoff', square };
+  }
+  return null;
+}
+// The verdict on the last move of line, made one of those if it is one; `plain` keeps what it was (for when the
+// board can't be covered). states: the positions, from the start
+export function rare(what, line, states) {
+  if (!what || what.kind === 'book' || what.style === 'gold' || what.style === 'mate') return what;
+  const it = rarity(line, states, line.length);
+  if (!it) return what;
+  for (let n = 1; n < line.length; n++) if (rarity(line, states, n)?.kind === it.kind) return what;
+  return { ...what, ...SHOWN[it.kind], kind: it.kind, targets: it.square ? [{ square: it.square, piece: what.piece }] : [], plain: what };
 }

@@ -306,6 +306,8 @@ body.no-game #v-game .play, body.no-game #v-game .panel > :not(#status) { displa
 .aura-layer > * { position: absolute; }
 .aura-layer .aura-pieces { isolation: isolate; inset: 0; width: 100%; height: 100%; }
 .aura-canvas { left: -25%; top: -25%; width: 150%; height: 150%; }  /* two squares past the board all round (PAD) */
+.aura-scene { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 13; pointer-events: none; }
+.aura-scene[hidden] { display: none; }
 .aura-tint { position: absolute; inset: 0; z-index: 11; pointer-events: none; mix-blend-mode: multiply; }
 .aura-tint[hidden] { display: none; }
 .aura-tint.gold { background: radial-gradient(circle at var(--x) var(--y), #ffe2a6, #a5834f 24%, #57442c 48%, #2a2118 80%); }
