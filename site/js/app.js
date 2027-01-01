@@ -301,7 +301,8 @@ async function auraVerdict(line, states, late = null) {
     const seed = [...cur.id].reduce((a, c) => a + c.charCodeAt(0), 0);   // games start from different looks
     return { ...what, turn: seed + (n >> 1) + (n % 2) * 2, streak: what.style === 'mate' ? 1 : streak };
   };
-  if (mode.inCheck(state) && !rules.legal(state).length) return dress(judge(move));
+  const sure = judge(move);   // checkmate and en passant need no look from Stockfish
+  if (sure) return dress(sure);
   const looked = Promise.all([auraLook({ start, moves: line.slice(0, -1), state: move.fen }), auraLook({ start, moves: line, state })]);
   const book = await auraBook();
   const [before, after] = (await (late ? Promise.race([looked, late]) : looked)) || [];

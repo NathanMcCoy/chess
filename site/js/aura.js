@@ -9,9 +9,10 @@
 //   clutch       the only move that holds or wins, everything else far worse
 //   royal        a fork of king and queen
 //   double       double check;  under   a pawn made anything but a queen, when that's right
+//   passant      en passant: always, good move or not (it's that rare), so it's judged at once too
 // middling (blue): five or more in most games (tuned on the site's own games, Dec 2026)
 //   great        the only good move, by a distance, when it isn't an obvious capture
-//   fork, promotion, passant, wins (a piece, for nothing), threat (to a queen or rook), check
+//   fork, promotion, wins (a piece, for nothing), threat (to a queen or rook), check
 // small (green 'best', brown 'book'): a glint on the square, the board stays put
 //   book         a known opening's move
 //   best         Stockfish's own first choice
@@ -32,7 +33,7 @@ export const SHOWN = {
   royal: { style: 'gold', badge: '!!' },
   under: { style: 'gold', badge: '!!' },
   promotion: { style: 'blue', badge: '!' },
-  passant: { style: 'blue', badge: '!' },
+  passant: { style: 'gold', badge: '!!' },
   wins: { style: 'blue', badge: '!' },
   threat: { style: 'blue', badge: '!' },
   check: { style: 'blue', badge: '!' },
@@ -48,7 +49,7 @@ export const ending = ({ piece, from, to, king }) => {
 };
 // How exciting a move is to watch, 0 to 1: what the aura replay spends its song's best moments on.
 // what: its verdict (or null); takes: the piece it takes, if any; check: whether it gives check
-const HYPE = { mate: 1, royal: 0.92, brilliant: 0.92, under: 0.9, double: 0.82, clutch: 0.78, bold: 0.78, great: 0.55, promotion: 0.5, fork: 0.48, passant: 0.42, wins: 0.4, threat: 0.32, check: 0.32 };
+const HYPE = { mate: 1, passant: 0.95, royal: 0.92, brilliant: 0.92, under: 0.9, double: 0.82, clutch: 0.78, bold: 0.78, great: 0.55, promotion: 0.5, fork: 0.48, wins: 0.4, threat: 0.32, check: 0.32 };
 export const hype = ({ what = null, takes = null, check = false }) =>
   Math.min(1, Math.max(HYPE[what?.kind] || 0.04, 0.04 + (takes ? 0.03 * VALUE[takes] + 0.03 : 0) + (check ? 0.16 : 0)) + (HYPE[what?.kind] && what.kind !== 'mate' && takes ? 0.04 : 0));
 // In a game with nothing great in it, its best moments are still its best: raised so that they stand out
@@ -112,7 +113,7 @@ const flipped = fen => { const f = fen.split(' '); f[1] = other(f[1]); f[3] = '-
 // fen: the position before; uci: the move; prev: the move before it (or null)
 // inBook: whether it leads to a known opening's position
 // before: Stockfish's best lines there, best first, [{ score, pv }]; after: its score afterwards, for the
-// side then to move (neither is needed for checkmate, which is judged at once)
+// side then to move (neither is needed for checkmate or en passant, which are judged at once)
 // Returns null, or { kind, style, badge, from, to, piece, color, targets: [{ square, piece }], king }, and
 // for checkmate its ending (end)
 export function judge({ fen, uci, prev = null, before = null, after = null, inBook = false }) {
@@ -128,6 +129,7 @@ export function judge({ fen, uci, prev = null, before = null, after = null, inBo
   const targets = theirs.filter(p => game.attackers(p.square, me).includes(m.to) && VALUE[p.type] > VALUE[moved]).map(p => ({ square: p.square, piece: p.type }));
   const say = kind => ({ kind, ...SHOWN[kind], from: m.from, to: m.to, piece: moved, color: me, targets, king });
   if (game.isCheckmate()) { const v = say('mate'); return { ...v, end: ending(v) }; }
+  if (m.flags.includes('e')) return say('passant');
   if (!before?.length || !after || legal === 1) return inBook ? say('book') : null;
 
   const best = winChance(before[0].score), now = 100 - winChance(after);
@@ -157,7 +159,6 @@ export function judge({ fen, uci, prev = null, before = null, after = null, inBo
   if (loss <= 5) {
     if (safe && targets.length >= 2 && moved !== 'k') return say('fork');
     if (m.promotion && safe) return say('promotion');
-    if (m.flags.includes('e')) return say('passant');
     if (free && !recapture) return say('wins');
     if (loss <= 2 && safe && targets.some(t => t.piece === 'q' || t.piece === 'r')) return say('threat');
     if (loss <= 1 && safe && game.inCheck() && !m.captured) return say('check');

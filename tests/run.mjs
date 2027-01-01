@@ -1519,6 +1519,14 @@ async function auraFlow(page, who, { touch }) {
   await page.locator('#prev').click();
   check(who, await page.locator('#aura-stage.on').count() === 0, 'stepping back stops it');
 
+  // En passant: always the full treatment, the pawn it takes cut in two
+  await open(['e2e4', 'a7a6', 'e4e5', 'd7d5']);
+  await move(page, 'e5', 'd6', touch);
+  await playing('passant');
+  check(who, await page.locator('.aura-layer.gold .aura-pieces piece.pawn.black.victim').count() === 2, 'en passant gets the full treatment, the taken pawn in two halves');
+  await settled();
+  check(who, (await shown()) === 'passant' && await page.locator('.aura-page').isHidden() && (await moving()) === 'none', 'and leaves nothing behind', await shown());
+
   // Less motion asked for: the light, but no camera
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(['f2f3', 'e7e5', 'g2g4']);
